@@ -17,6 +17,7 @@ import io
 import wave
 import re
 import datetime
+import pandas as pd
 from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from moviepy.editor import ImageClip, AudioFileClip, concatenate_videoclips
@@ -24,7 +25,7 @@ from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 
-# 선택적 라이브러리 안전 로드 (PyMuPDF, edge-tts)
+# 선택적 라이브러리 안전 로드 (PyMuPDF, edge-tts, openpyxl)
 try:
     import fitz
     PYMUPDF_AVAILABLE = True
@@ -41,10 +42,24 @@ try:
 except ImportError:
     EDGE_TTS_AVAILABLE = False
 
+try:
+    import openpyxl
+    from openpyxl.styles import (
+        Font as XlFont,
+        PatternFill as XlPatternFill,
+        Alignment as XlAlignment,
+        Border as XlBorder,
+        Side as XlSide
+    )
+    from openpyxl.utils import get_column_letter
+    OPENPYXL_AVAILABLE = True
+except ImportError:
+    OPENPYXL_AVAILABLE = False
+
 # ==========================================
 # [1] UI 레이아웃 및 네트워크 방어 설정 (최상단 필수)
 # ==========================================
-st.set_page_config(page_title="연세유업 AI 위생교육 스튜디오", layout="wide")
+st.set_page_config(page_title="연세유업 AI 위생·HACCP 교육 스튜디오", layout="wide")
 socket.setdefaulttimeout(600)
 
 # 고정 AI 모델 상수 (유료 Gemini Developer API 직결)
@@ -371,7 +386,6 @@ def draw_autofit_textbox(
             chosen_total_h = th
             break
 
-    # 최소 크기에서도 세로가 넘칠 경우 초고밀도 간격으로 한 번 더 축소하여 문장 절단 원천 방지
     if chosen_font is None:
         for sz in range(int(min_font_size), 8, -1):
             f_cand = load_pil_font(font_choice, sz, is_bold=is_bold, custom_font_paths=custom_font_paths)
@@ -405,8 +419,683 @@ def draw_autofit_textbox(
     return cur_y
 
 # ==========================================
-# [6] 문서/동영상 인라인 변환 및 리더 프로필 사진 유틸리티
+# [6] 문서·동영상 변환, 리더 사진 및 분기 HACCP 마스터 엑셀 엔진
 # ==========================================
+CCP_MASTER_COLUMNS = [
+    "슬라이드_순서",
+    "사용여부",
+    "팀_품목명",
+    "구분",
+    "CCP 공정명",
+    "위해요소",
+    "한계기준",
+    "모니터링 방법 및 주기",
+    "한계기준 이탈 시 개선조치",
+    "슬라이드 하단 주석"
+]
+
+def get_default_ccp_master_df():
+    """연세유업 아산공장 9개 팀·품목(총 15개 CCP) 기본 마스터 데이터프레임을 반환합니다."""
+    rows = [
+        {
+            "슬라이드_순서": 1,
+            "사용여부": "Y",
+            "팀_품목명": "낙농관리팀(원유)",
+            "구분": "CCP-1B",
+            "CCP 공정명": "원유 저장",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": "원유 저장온도\n0℃~7℃",
+            "모니터링 방법 및 주기": "작업 시작부터 종료까지\n2시간 간격",
+            "한계기준 이탈 시 개선조치": (
+                "① 수유작업자는 모니터링 온도가 한계기준을 이탈할 경우 해당 저유조의 원유 샘플을 채취하여 표준온도계로 온도를 재측정한다.\n"
+                "② 재측정 온도가 한계기준을 이탈할 경우 냉각수 라인 밸브 및 DRAIN 밸브의 작동상태를 확인하며 냉각수 온도를 측정(기준: 6℃ 이하)하여 부적합 시 공무환경부문 유틸리티팀에 즉시 연락하여 조치한다.\n"
+                "③ 재측정 온도가 한계기준을 이탈하지 않을 경우 자동온도센서의 작동 상태 및 이상 유무 확인을 위해 공무환경부문 담당자에게 즉시 연락하여 조치한다.\n"
+                "④ 해당 저유조에서 보관중인 원유는 알코올, 산도, pH, 관능검사를 실시하여 폐기유무를 결정한다. 부적합 시 폐기처리하고 적합 판정(법적기준: 10℃ 이하) 시 선출고/살균하여 사용한다.\n"
+                "⑤ 기록내용과 한계기준 이탈 여부는 일별로 낙농관리팀장이 확인한다.\n"
+                "⑥ 한계기준을 벗어났을 때 개선조치 사항은 낙농관리팀장이 확인하고 원인을 분석하여 재발 방지토록 조치한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 2,
+            "사용여부": "Y",
+            "팀_품목명": "유제품가공팀(우유)",
+            "구분": "CCP-1B",
+            "CCP 공정명": "살균",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": "내수: 130~135℃에서 2초 이상\n/\n수출: 127~130℃에서 15초 이상",
+            "모니터링 방법 및 주기": "시작 시 1회\n이후 1회/1시간\n(1시간 미만일 경우 시작과 끝)",
+            "한계기준 이탈 시 개선조치": (
+                "① Flow diversion valve가 정상적으로 작동하고 바로 살균온도가 정상온도로 복귀하는 경우는 살균을 계속한다.\n"
+                "② 살균온도가 정상온도로 복귀하지 못할 시에는 살균을 정지시키고 HWS-3007, 3135, 3570을 분해 정비하여 원인을 제거한 후 라인과 설비를 재 CIP하고 살균한다.\n"
+                "③ 유량이 기준치(UHT: 20,000L/Hr, HTST/조제유: A호기 16,000L/Hr, C호기 11,000L/Hr)를 초과하였을 경우 재살균한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 2,
+            "사용여부": "Y",
+            "팀_품목명": "유제품가공팀(우유)",
+            "구분": "CCP-2P",
+            "CCP 공정명": "여과",
+            "위해요소": "금속성 이물,\n유리 조각",
+            "한계기준": "여과망 사이즈 / 파손 여부\n(카톤: 100mesh, 병: 120mesh)",
+            "모니터링 방법 및 주기": "작업 전, 후\n육안 확인",
+            "한계기준 이탈 시 개선조치": (
+                "① 작업 개시 전 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 여과망 교체 후 작업 실시\n"
+                "② 작업 종료 후 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 해당 생산분 전량 폐기한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 3,
+            "사용여부": "Y",
+            "팀_품목명": "유제품가공팀(유크림)",
+            "구분": "CCP-1B",
+            "CCP 공정명": "살균",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": "온도: 92~100℃\n시간: 30초 이상",
+            "모니터링 방법 및 주기": "시작 시 1회\n이후 1회/1시간\n(1시간 미만일 경우 시작과 끝)",
+            "한계기준 이탈 시 개선조치": (
+                "① Flow diversion valve가 정상적으로 작동하고 바로 살균온도가 정상온도로 복귀하는 경우는 살균을 계속한다.\n"
+                "② 살균온도가 정상온도로 복귀하지 못할 시에는 살균을 정지시키고 HWS-3007, 3135, 3570을 분해 정비하여 원인을 제거한 후 라인과 설비를 재 CIP하고 살균한다.\n"
+                "③ 유량이 기준치(500L/Hr)를 초과하였을 경우 재살균한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 3,
+            "사용여부": "Y",
+            "팀_품목명": "유제품가공팀(유크림)",
+            "구분": "CCP-2P",
+            "CCP 공정명": "여과",
+            "위해요소": "금속성 이물,\n유리 조각",
+            "한계기준": "여과망 사이즈 / 파손 여부\n(사이즈 80mesh)",
+            "모니터링 방법 및 주기": "작업 전, 후\n육안 확인",
+            "한계기준 이탈 시 개선조치": (
+                "① 작업 개시 전 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 여과망 교체 후 작업 실시\n"
+                "② 작업 종료 후 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 해당 생산분 전량 폐기한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 4,
+            "사용여부": "Y",
+            "팀_품목명": "유제품가공팀[발효유, 농후발효유]",
+            "구분": "CCP-1B",
+            "CCP 공정명": "배양액 살균",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": "온도: 95~110℃\n시간: 4분 15초 이상",
+            "모니터링 방법 및 주기": "시작 시 1회\n이후 1회/1시간\n(1시간 미만일 경우 시작과 끝)",
+            "한계기준 이탈 시 개선조치": (
+                "① Flow diversion valve가 정상적으로 작동하고 바로 살균온도가 정상온도로 복귀하는 경우는 살균을 계속한다.\n"
+                "② 살균온도가 정상온도로 복귀하지 못할 시에는 살균을 정지시키고 P-4004, 2407을 분해 정비하여 원인을 제거한 후 라인과 설비를 재 CIP하고 살균한다.\n"
+                "③ 유량이 기준치(7,000L/Hr)를 초과하였을 경우 재살균한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 4,
+            "사용여부": "Y",
+            "팀_품목명": "유제품가공팀[발효유, 농후발효유]",
+            "구분": "CCP-2P",
+            "CCP 공정명": "여과",
+            "위해요소": "금속성 이물,\n유리 조각",
+            "한계기준": "여과망 사이즈 / 파손 여부\n(병: 80mesh, 호상: 60mesh, 카톤: 50mesh)",
+            "모니터링 방법 및 주기": "작업 전, 후\n육안 확인",
+            "한계기준 이탈 시 개선조치": (
+                "① 작업 개시 전 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 여과망 교체 후 작업 실시\n"
+                "② 작업 종료 후 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 해당 생산분 전량 폐기한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 5,
+            "사용여부": "Y",
+            "팀_품목명": "병포장팀(발효유, 농후발효유)",
+            "구분": "CCP-3P",
+            "CCP 공정명": "금속검출기",
+            "위해요소": "금속성 이물",
+            "한계기준": "Fe: 1.5mm,\nSUS: 2.5mm\n이상 불검출",
+            "모니터링 방법 및 주기": "작업 시작 전, 생산 종료 후 /\n2시간 간격",
+            "한계기준 이탈 시 개선조치": (
+                "1) 금속성 이물 검출의 경우\n"
+                "① 담당자는 즉시 작업을 멈추고 병포장팀장과 품질안전센터장에게 보고한다.\n"
+                "② 금속이 검출된 제품을 금속검출기에 재통과한다.\n"
+                "③ 생산팀 및 품질담당자는 현물을 분석하여 발생된 금속이물을 확인한다.(금속이물 확인 불가 시 감도 이상으로 조치한다.)\n"
+                "④ 금속이 검출된 제품은 폐기한다.\n"
+                "2) 검출기 감도 이상 시\n"
+                "① 담당자는 즉시 작업을 멈추고 병포장팀장에게 보고한다.\n"
+                "② 담당자는 감도를 조정 후 정상적인 작동 시 재가동한다.\n"
+                "③ 이전 모니터링 시점부터 검출시점까지 제품을 금속검출기에 재통과한다.\n"
+                "3) 금속검출기 고장의 경우\n"
+                "① 담당자는 즉시 작업을 멈추고 병포장팀장에게 보고한다.\n"
+                "② 담당자는 즉시 고장을 수리하고, 즉각적인 수리가 불가능할 경우 공정품을 분리 보관한 후 수리가 끝나면 제품을 통과시켜 검사한다.\n"
+                "③ 이전 모니터링 시점부터 고장시점까지 제품을 금속검출기에 재통과한다."
+            ),
+            "슬라이드 하단 주석": "CCP-3P 금속검출기는 떠먹는 발효유 포장기에 한함"
+        },
+        {
+            "슬라이드_순서": 6,
+            "사용여부": "Y",
+            "팀_품목명": "상온제품가공1팀[두유, 음료, 환자용식품]",
+            "구분": "CCP-1B",
+            "CCP 공정명": "유액 살균·멸균",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": (
+                "주스, 음료(살균): 90~130℃에 30~37초간\n"
+                "가공두유, 혼합음료, 환자용식품(멸균): 135~150℃에 30~45초간\n"
+                "혼합음료, 환자용식품(직접식 멸균): 143~153℃에 3.6~4.4초간"
+            ),
+            "모니터링 방법 및 주기": "작업시작부터\n1시간 간격으로\n패널 모니터링",
+            "한계기준 이탈 시 개선조치": (
+                "① 90℃/135℃/143℃ 미만의 온도이면 자동화된 Program에 의해 생산이 중단되게 된다. 생산이 중단되면 CIP를 실시하고 장치 멸균 후 생산을 재개한다.\n"
+                "② 90℃/135℃/143℃ 미만의 온도로 멸균된 제품이 포장되었으면 선별하여 폐기한다.\n"
+                "③ 3.6초/30초 미만으로 살균된 유액이 있으면 폐기한다.\n"
+                "④ 4.4초/37초/45초 초과하여 제품이 생산된 경우 중앙연구소장과 품질안전부문장 책임하에 관능검사 및 이화학검사를 실시하여 출고 여부를 결정한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 6,
+            "사용여부": "Y",
+            "팀_품목명": "상온제품가공1팀[두유, 음료, 환자용식품]",
+            "구분": "CCP-2P",
+            "CCP 공정명": "여과",
+            "위해요소": "금속성 이물,\n유리 조각",
+            "한계기준": "여과망 사이즈 / 파손 여부\n(사이즈 14)",
+            "모니터링 방법 및 주기": "작업 전, 후\n육안 확인",
+            "한계기준 이탈 시 개선조치": (
+                "① 작업 개시 전 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 여과망 교체 후 작업 실시\n"
+                "② 작업 종료 후 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 해당 생산분 전량 폐기한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 7,
+            "사용여부": "Y",
+            "팀_품목명": "상온제품가공1팀[우유류, 커피]",
+            "구분": "CCP-1B",
+            "CCP 공정명": "유액 멸균",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": (
+                "가공유(멸균): 135~150℃에 10~14초 / 30~37초간\n"
+                "우유(멸균): 135~150℃에 10~14초간\n"
+                "유당분해우유(멸균): 135~150℃에 3.6~4.4초간\n"
+                "커피(멸균): 135~150℃에 10~14초간"
+            ),
+            "모니터링 방법 및 주기": "작업시작부터\n1시간 간격으로\n패널 모니터링",
+            "한계기준 이탈 시 개선조치": (
+                "① 135℃ 미만의 온도이면 자동화된 Program에 의해 생산이 중단되게 된다. 생산이 중단되면 CIP를 실시하고 장치 멸균 후 생산을 재개한다.\n"
+                "② 135℃ 미만의 온도로 멸균된 제품이 포장되었으면 선별하여 폐기한다.\n"
+                "③ 3.6초/10초/30초 미만으로 살균된 유액이 있으면 폐기한다.\n"
+                "④ 4.4초/14초/37초 초과하여 제품이 생산된 경우 중앙연구소장과 품질안전부문장 책임하에 관능검사 및 이화학검사를 실시하여 출고 여부를 결정한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 7,
+            "사용여부": "Y",
+            "팀_품목명": "상온제품가공1팀[우유류, 커피]",
+            "구분": "CCP-2P",
+            "CCP 공정명": "여과",
+            "위해요소": "금속성 이물,\n유리 조각",
+            "한계기준": "여과망 사이즈 / 파손 여부\n(사이즈 14)",
+            "모니터링 방법 및 주기": "작업 전, 후\n육안 확인",
+            "한계기준 이탈 시 개선조치": (
+                "① 작업 개시 전 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 여과망 교체 후 작업 실시\n"
+                "② 작업 종료 후 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 해당 생산분 전량 폐기한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 8,
+            "사용여부": "Y",
+            "팀_품목명": "상온제품가공2팀[원액두유]",
+            "구분": "CCP-1P",
+            "CCP 공정명": "여과",
+            "위해요소": "금속성 이물,\n유리 조각",
+            "한계기준": "여과망 사이즈 / 파손 여부\n(사이즈 30 mesh)",
+            "모니터링 방법 및 주기": "작업 전, 후\n육안 확인",
+            "한계기준 이탈 시 개선조치": (
+                "① 작업 개시 전 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 여과망 교체 후 작업 실시\n"
+                "② 작업 종료 후 지정된 여과망의 사이즈가 아닐 경우 또는 파손되었을 경우 해당 생산분 전량 폐기한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 8,
+            "사용여부": "Y",
+            "팀_품목명": "상온제품가공2팀[원액두유]",
+            "구분": "CCP-2B",
+            "CCP 공정명": "두유액 살균",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": "100℃~130℃\n3초 이상",
+            "모니터링 방법 및 주기": "작업시작부터\n1시간 간격으로\n패널 모니터링",
+            "한계기준 이탈 시 개선조치": (
+                "① Flow diversion valve가 정상적으로 작동하고 바로 살균온도가 정상온도로 복귀하는 경우는 살균을 계속한다.\n"
+                "② 살균온도가 정상온도로 복귀하지 못할 시에는 살균을 정지시키고 설비를 분해 정비하여 원인을 제거한 후 라인과 설비를 재 CIP하고 살균한다.\n"
+                "③ 살균시간이 3초 미만(유량으로 4,500 L/Hr 이상)으로 살균된 유액이 있으면 폐기한다."
+            ),
+            "슬라이드 하단 주석": ""
+        },
+        {
+            "슬라이드_순서": 9,
+            "사용여부": "Y",
+            "팀_품목명": "상온제품포장1팀",
+            "구분": "CCP-3B",
+            "CCP 공정명": "포장지 멸균",
+            "위해요소": "장출혈성 대장균,\n리스테리아 모노사이토제네스",
+            "한계기준": (
+                "테트라: 과산화수소 농도 32~50%\n"
+                "테트라: E-Beam 전류값 95%~105%\n"
+                "콤비: 과산화수소 온도 250~290℃\n"
+                "콤비: 분사량 350~450μn/s\n"
+                "*150~250μn/s (140mL 이하 산도 높은 제품에 한함)"
+            ),
+            "모니터링 방법 및 주기": "[테트라] 생산 전, 후 1회 / 생산 중 1회/2시간 실시\n[콤비] 생산 시작부터 종료까지 1회/2시간 실시",
+            "한계기준 이탈 시 개선조치": (
+                "[테트라 - 과산화수소]\n"
+                "① 생산을 중단시키고 과산화수소를 교체한 후 생산을 재개한다.(테트라)\n"
+                "② 32% 미만, 50% 초과하여 멸균 생산된 제품이 있다면 폐기한다.(테트라)\n"
+                "[테트라 - E-Beam]\n"
+                "① 생산을 중단시키고 E-Beam을 정비 또는 교체한 후 생산을 재개한다.(테트라)\n"
+                "② 95% 미만, 105% 초과하여 멸균 생산된 제품이 있다면 폐기한다.(테트라)\n"
+                "[콤비 - 온도 및 분사량]\n"
+                "① 생산을 중단시키고 관련 설비(온도, 분사)를 점검한 후 생산을 재개한다.(콤비)\n"
+                "② 온도 250℃ 미만, 290℃ 초과하여 멸균 생산된 제품이 있다면 폐기한다.(콤비)\n"
+                "③ 분사량 150, 350μn/s 미만, 250, 450μn/s 초과하여 멸균 생산된 제품이 있다면 폐기한다.(콤비)"
+            ),
+            "슬라이드 하단 주석": "*콤비 분사량 150~250μn/s 기준은 140mL 이하 산도 높은 제품에 한함"
+        }
+    ]
+    return pd.DataFrame(rows, columns=CCP_MASTER_COLUMNS)
+
+def load_ccp_df_from_excel(uploaded_file):
+    """
+    업로드된 마스터 엑셀(.xlsx) 또는 CSV 파일에서 CCP_마스터_데이터 표를 안전하게 파싱합니다.
+    상단에 제목 배너(1~2행)가 있는 양식과 1행부터 헤더가 시작하는 양식을 모두 자동 인식합니다.
+    """
+    fname = getattr(uploaded_file, "name", "").lower()
+    raw_bytes = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file.read()
+
+    if fname.endswith(".csv"):
+        try:
+            raw_df = pd.read_csv(io.BytesIO(raw_bytes), encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            raw_df = pd.read_csv(io.BytesIO(raw_bytes), encoding="cp949")
+    else:
+        xls = pd.ExcelFile(io.BytesIO(raw_bytes))
+        target_sheet = "CCP_마스터_데이터" if "CCP_마스터_데이터" in xls.sheet_names else xls.sheet_names[0]
+        probe_df = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=target_sheet, header=None)
+        header_row_idx = 0
+        for r_i in range(min(10, len(probe_df))):
+            row_joined = " ".join(str(v) for v in probe_df.iloc[r_i].tolist() if pd.notna(v))
+            if "팀_품목명" in row_joined or ("한계기준" in row_joined and "위해요소" in row_joined):
+                header_row_idx = r_i
+                break
+        raw_df = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=target_sheet, header=header_row_idx)
+
+    # 열 이름 유연 매칭 (예: '팀_품목명 (슬라이드 제목 기준)' -> '팀_품목명')
+    col_rename = {}
+    for col in raw_df.columns:
+        c_str = str(col).strip()
+        if "슬라이드_순서" in c_str or "순서" == c_str:
+            col_rename[col] = "슬라이드_순서"
+        elif "사용여부" in c_str:
+            col_rename[col] = "사용여부"
+        elif "팀_품목명" in c_str or "부서" in c_str:
+            col_rename[col] = "팀_품목명"
+        elif c_str == "구분" or c_str.startswith("구분"):
+            col_rename[col] = "구분"
+        elif "공정명" in c_str or c_str == "CCP":
+            col_rename[col] = "CCP 공정명"
+        elif "위해요소" in c_str:
+            col_rename[col] = "위해요소"
+        elif "한계기준" in c_str and "이탈" not in c_str and "개선" not in c_str:
+            col_rename[col] = "한계기준"
+        elif "모니터링" in c_str:
+            col_rename[col] = "모니터링 방법 및 주기"
+        elif "개선조치" in c_str or "이탈" in c_str:
+            col_rename[col] = "한계기준 이탈 시 개선조치"
+        elif "주석" in c_str or "비고" in c_str:
+            col_rename[col] = "슬라이드 하단 주석"
+
+    norm_df = raw_df.rename(columns=col_rename)
+    for req_c in CCP_MASTER_COLUMNS:
+        if req_c not in norm_df.columns:
+            norm_df[req_c] = "Y" if req_c == "사용여부" else (1 if req_c == "슬라이드_순서" else "")
+
+    norm_df = norm_df[CCP_MASTER_COLUMNS].copy()
+    # 빈 서식 행 제거 (팀_품목명과 구분이 모두 비어 있는 행 제외)
+    norm_df["팀_품목명"] = norm_df["팀_품목명"].fillna("").astype(str).str.strip()
+    norm_df["구분"] = norm_df["구분"].fillna("").astype(str).str.strip()
+    norm_df = norm_df[(norm_df["팀_품목명"] != "") | (norm_df["구분"] != "")].reset_index(drop=True)
+
+    for c in CCP_MASTER_COLUMNS:
+        if c == "슬라이드_순서":
+            norm_df[c] = pd.to_numeric(norm_df[c], errors="coerce").fillna(99).astype(int)
+        elif c == "사용여부":
+            norm_df[c] = norm_df[c].fillna("Y").astype(str).str.strip().str.upper()
+            norm_df[c] = norm_df[c].apply(lambda x: "N" if x == "N" else "Y")
+        else:
+            norm_df[c] = norm_df[c].fillna("").astype(str).str.strip()
+
+    return norm_df
+
+def export_ccp_df_to_excel_bytes(ccp_df):
+    """현재 앱의 CCP 마스터 데이터프레임을 서식이 적용된 엑셀(.xlsx) 바이너리로 내보냅니다."""
+    out = io.BytesIO()
+    if not OPENPYXL_AVAILABLE:
+        return ccp_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "CCP_마스터_데이터"
+
+    navy_fill = XlPatternFill("solid", fgColor="1E3A5F")
+    slate_fill = XlPatternFill("solid", fgColor="334E68")
+    zebra_fill = XlPatternFill("solid", fgColor="F8FAFC")
+    white_fill = XlPatternFill("solid", fgColor="FFFFFF")
+    thin = XlSide(style="thin", color="CBD5E1")
+    border_all = XlBorder(left=thin, right=thin, top=thin, bottom=thin)
+
+    ws.merge_cells("A1:J1")
+    ws["A1"] = "연세유업 아산공장 분기별 HACCP 정기교육 — 팀·품목별 CCP 모니터링 마스터 기준표"
+    ws["A1"].font = XlFont(name="맑은 고딕", size=13, bold=True, color="FFFFFF")
+    ws["A1"].fill = navy_fill
+    ws["A1"].alignment = XlAlignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[1].height = 32
+
+    ws.merge_cells("A2:J2")
+    ws["A2"] = "※ [슬라이드_순서]와 [팀_품목명]이 동일한 행은 한 슬라이드 표에 자동 병합되며, [사용여부]가 'Y'인 행만 반영됩니다."
+    ws["A2"].font = XlFont(name="맑은 고딕", size=9.5, color="334155")
+    ws["A2"].fill = XlPatternFill("solid", fgColor="E2E8F0")
+    ws["A2"].alignment = XlAlignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[2].height = 22
+
+    ws.row_dimensions[3].height = 28
+    for c_i, col_name in enumerate(CCP_MASTER_COLUMNS, start=1):
+        cell = ws.cell(row=3, column=c_i, value=col_name)
+        cell.font = XlFont(name="맑은 고딕", size=10, bold=True, color="FFFFFF")
+        cell.fill = slate_fill
+        cell.alignment = XlAlignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = border_all
+
+    for r_idx, (_, row) in enumerate(ccp_df.iterrows(), start=4):
+        s_ord = int(row.get("슬라이드_순서", 1) or 1)
+        bg = zebra_fill if s_ord % 2 == 0 else white_fill
+        max_ln = 1
+        for c_i, col_name in enumerate(CCP_MASTER_COLUMNS, start=1):
+            val = row.get(col_name, "")
+            c = ws.cell(row=r_idx, column=c_i, value=val)
+            c.border = border_all
+            c.fill = bg
+            is_center = c_i in (1, 2, 4, 5)
+            c.alignment = XlAlignment(horizontal="center" if is_center else "left", vertical="center", wrap_text=True)
+            c.font = XlFont(name="맑은 고딕", size=9.5, bold=(c_i in (1, 3, 4, 5)), color="1E293B")
+            if isinstance(val, str):
+                ln_cnt = sum(max(1, len(line) // 36 + 1) for line in val.split("\n")) if c_i == 9 else len(val.split("\n"))
+                max_ln = max(max_ln, ln_cnt)
+        ws.row_dimensions[r_idx].height = max(44, min(210, max_ln * 15 + 14))
+
+    widths = [13, 10, 32, 12, 16, 23, 34, 24, 66, 28]
+    for c_i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(c_i)].width = w
+    ws.freeze_panes = "D4"
+
+    wb.save(out)
+    out.seek(0)
+    return out.getvalue()
+
+def build_ccp_part2_slides_from_df(ccp_df, dialogue_mode=True):
+    """
+    마스터 데이터프레임에서 사용여부 'Y'인 행들을 (슬라이드_순서, 팀_품목명) 기준으로 묶어
+    PART 02 간지 슬라이드 + 각 팀별 6열 CCP_MATRIX 슬라이드 및 초기 정확 대본을 생성합니다.
+    """
+    active_df = ccp_df[ccp_df["사용여부"].astype(str).str.upper() != "N"].copy()
+    if active_df.empty:
+        return []
+
+    active_df["슬라이드_순서"] = pd.to_numeric(active_df["슬라이드_순서"], errors="coerce").fillna(99).astype(int)
+    active_df = active_df.sort_values(by=["슬라이드_순서"], kind="mergesort")
+
+    part2_slides = []
+    div_script = (
+        "진행자: 자, 이제 두 번째 파트로 넘어가서 현장 실무자분들과 각 공정 CCP 모니터링 담당자분들이 무결점으로 숙지하셔야 할 부서별 한계기준과 이탈 시 즉각 조치 매뉴얼을 하나씩 짚어보겠습니다.\n"
+        "파트너: 네! 각 팀의 살균·멸균 온도, 여과망 규격, 금속검출 기준과 이상 발생 시 행동 요령이 모두 담겨 있으니 본인 소속 공정 기준을 더욱 집중해서 확인해 주세요!"
+        if dialogue_mode else
+        "자, 이제 두 번째 파트로 넘어가서 각 부서별 CCP 모니터링 담당자분들이 반드시 무결점으로 준수하셔야 할 한계기준과 이탈 시 즉각 조치 매뉴얼을 팀별로 상세히 살펴보겠습니다."
+    )
+    part2_slides.append({
+        "layout": "PART_DIVIDER",
+        "type": "BODY",
+        "part_badge": "PART 02",
+        "title": "CCP 모니터링 담당자 교육",
+        "subtitle": "부서별 한계기준 및 이상 발생 시 즉각 조치 매뉴얼 (무결점 준수 사항)",
+        "content": "",
+        "cards": [],
+        "table_headers": [],
+        "table_rows": [],
+        "bottom_summary": "",
+        "script": div_script
+    })
+
+    # 순서 유지 그룹화
+    grouped_keys = []
+    seen = set()
+    for _, r in active_df.iterrows():
+        key = (int(r["슬라이드_순서"]), str(r["팀_품목명"]).strip())
+        if key not in seen and key[1]:
+            seen.add(key)
+            grouped_keys.append(key)
+
+    headers_6col = ["구분", "CCP", "위해요소", "한계기준", "모니터링 방법 및 주기", "한계기준 이탈 시 개선조치"]
+
+    for s_ord, team_name in grouped_keys:
+        sub_rows = active_df[(active_df["슬라이드_순서"] == s_ord) & (active_df["팀_품목명"].str.strip() == team_name)]
+        t_rows = []
+        notes_collected = []
+        script_segments = []
+
+        for _, r in sub_rows.iterrows():
+            c_code = str(r.get("구분", "")).strip()
+            c_proc = str(r.get("CCP 공정명", "")).strip()
+            c_haz = str(r.get("위해요소", "")).strip()
+            c_lim = str(r.get("한계기준", "")).strip()
+            c_mon = str(r.get("모니터링 방법 및 주기", "")).strip()
+            c_act = str(r.get("한계기준 이탈 시 개선조치", "")).strip()
+            c_note = str(r.get("슬라이드 하단 주석", "")).strip()
+
+            t_rows.append([c_code, c_proc, c_haz, c_lim, c_mon, c_act])
+            if c_note and c_note not in notes_collected:
+                notes_collected.append(c_note)
+
+            lim_flat = c_lim.replace("\n", ", ")
+            mon_flat = c_mon.replace("\n", " ")
+            act_flat = c_act.replace("\n", " ")
+            if dialogue_mode:
+                script_segments.append(
+                    f"진행자: {team_name}의 {c_code} {c_proc} 공정입니다. 관리해야 할 위해요소는 {c_haz.replace(chr(10), ' ')}이며, 한계기준은 {lim_flat}입니다. 모니터링은 {mon_flat} 주기로 실시합니다.\n"
+                    f"파트너: 만약 한계기준을 이탈하면 어떻게 조치해야 하나요?\n"
+                    f"진행자: 이탈 발생 시 개선조치 요령은 다음과 같습니다. {act_flat}"
+                )
+            else:
+                script_segments.append(
+                    f"{team_name}의 {c_code} {c_proc} 공정입니다. 위해요소는 {c_haz.replace(chr(10), ' ')}이며, 한계기준은 {lim_flat}입니다. "
+                    f"모니터링은 {mon_flat}로 진행하며, 한계기준 이탈 시에는 {act_flat}"
+                )
+
+        note_joined = " / ".join(notes_collected)
+        if note_joined:
+            if dialogue_mode:
+                script_segments.append(f"파트너: 아울러 {note_joined} 기준도 함께 숙지해 주시기 바랍니다.")
+            else:
+                script_segments.append(f"참고로 {note_joined} 사항도 꼭 기억해 주시기 바랍니다.")
+
+        part2_slides.append({
+            "layout": "CCP_MATRIX",
+            "type": "BODY",
+            "title": f"{team_name} CCP 모니터링 담당자",
+            "subtitle": "",
+            "content": "",
+            "cards": [],
+            "table_headers": headers_6col,
+            "table_rows": t_rows,
+            "bottom_summary": note_joined,
+            "banner_prefix": "적용 기준",
+            "script": "\n".join(script_segments)
+        })
+
+    return part2_slides
+
+def get_default_haccp_part1_slides(dialogue_mode=True):
+    """별도 주제가 없는 분기에 원클릭으로 사용할 수 있는 표준 HACCP 개요 PART 1 슬라이드 4장입니다."""
+    return [
+        {
+            "layout": "SPLIT_VISUAL",
+            "type": "BODY",
+            "title": "HACCP의 정의: 사전 예방적 안전관리체계",
+            "subtitle": "",
+            "content": "",
+            "cards": [
+                {
+                    "header": "HA (위해요소분석 · Hazard Analysis)",
+                    "sub": "",
+                    "metric": "사전 위해 예측",
+                    "body": "- 원료와 제조 공정에서 발생 가능한 생물학적·화학적·물리적 위해요소를 사전에 과학적으로 예측하고 파악하는 단계"
+                },
+                {
+                    "header": "CCP (중요관리점 · Critical Control Point)",
+                    "sub": "",
+                    "metric": "필수 중점 제어",
+                    "body": "- 파악된 위해요소를 예방·제어하거나 허용 수준 이하로 감소시킬 수 있는 핵심 공정이나 단계를 지정하여 집중 관리"
+                }
+            ],
+            "table_headers": [],
+            "table_rows": [],
+            "bottom_summary": "식품을 만드는 전 과정에서 위해요인 발생 여건을 사전에 차단하여 안전하고 깨끗한 제품을 공급하는 시스템적 규정입니다.",
+            "visual_prompt": "Isometric 3D technical illustration of a dairy food safety system showing biological, chemical, and physical hazard analysis shields connected to a pasteurization critical control point monitor, strictly no text or letters",
+            "script": (
+                "진행자: 먼저 첫 번째 파트로 HACCP의 기본 개념부터 짚어볼까요? 해썹은 크게 위해요소분석인 HA와 중요관리점인 CCP 두 축으로 이루어져 있습니다.\n"
+                "파트너: 네! 원료 입고부터 제조·가공·보관·유통까지 발생할 수 있는 생물학적, 화학적, 물리적 위해요소를 미리 과학적으로 분석하고, 이를 제어할 수 있는 핵심 공정을 중요관리점으로 지정해 사전 차단하는 예방 시스템이죠!"
+                if dialogue_mode else
+                "먼저 첫 번째 파트로 HACCP의 기본 정의를 살펴보겠습니다. 해썹은 원료와 공정에서 발생 가능한 생물학적, 화학적, 물리적 위해요소를 미리 파악하는 위해요소분석 HA와, 이를 허용 수준 이하로 제어하는 중요관리점 CCP로 구성된 사전 예방적 식품안전 관리체계입니다."
+            )
+        },
+        {
+            "layout": "SPLIT_VISUAL",
+            "type": "BODY",
+            "title": "글로벌 표준 안전 관리 체계 및 적용 대상",
+            "subtitle": "",
+            "content": "",
+            "cards": [
+                {
+                    "header": "국제기구 및 선진국 적극 권장",
+                    "sub": "",
+                    "metric": "Codex·WHO·FAO",
+                    "body": "- 전 세계적으로 가장 효과적이고 효율적인 식품 안전 관리 체계로 인정\n- 미국, 일본, 유럽연합 및 국제기구(Codex, WHO, FAO)에서 모든 식품에 적용 권장"
+                },
+                {
+                    "header": "국내 주요 식품 영업장 폭넓은 적용",
+                    "sub": "",
+                    "metric": "전 업종 확대",
+                    "body": "- 식품제조·가공업, 건강기능식품제조업, 집단급식소, 식품냉동·냉장업 등 제조부터 유통·접객 전반에 적용"
+                }
+            ],
+            "table_headers": [],
+            "table_rows": [],
+            "bottom_summary": "HACCP은 국내를 넘어 전 세계가 공통으로 인정하는 글로벌 식품 안전의 표준 언어입니다.",
+            "visual_prompt": "Isometric 3D illustration of a global food safety standard network connecting a clean modern dairy plant, cold chain logistics truck, and quality laboratory around a globe, strictly no text or letters",
+            "script": (
+                "진행자: 해썹은 우리나라뿐만 아니라 국제식품규격위원회 코덱스와 세계보건기구, 미국, 유럽연합 등 전 세계가 가장 효과적인 식품안전 체계로 인정하고 있죠.\n"
+                "파트너: 맞습니다. 국내에서도 우리 같은 식품제조·가공업은 물론 유가공, 건강기능식품, 냉동·냉장업까지 폭넓게 적용되어 국민 먹거리 안전을 지키고 있습니다."
+                if dialogue_mode else
+                "해썹은 미국, 일본, 유럽연합과 코덱스, WHO 등 국제기구에서도 적극 권장하는 세계 표준 안전 관리 체계이며, 국내에서도 식품제조·가공업 전반에 폭넓게 적용되고 있습니다."
+            )
+        },
+        {
+            "layout": "CARDS_3COL",
+            "type": "BODY",
+            "title": "식품 HACCP의 도입 효과 (업체 측면)",
+            "subtitle": "",
+            "content": "",
+            "cards": [
+                {
+                    "header": "체계적 자율 위생관리",
+                    "sub": "",
+                    "metric": "자율 시스템",
+                    "body": "- 기존의 수동적 관리에서 벗어나 현장이 스스로 위해요소를 점검·통제하는 체계적인 자율 위생관리 시스템 확립"
+                },
+                {
+                    "header": "안전성 및 효율성 극대화",
+                    "sub": "",
+                    "metric": "핵심 공정 집중",
+                    "body": "- 예상 위해요인을 과학적으로 규명·제어하여 안전성 확보\n- 위해 발생 가능 단계에 역량을 집중하여 관리 효율성 극대화"
+                },
+                {
+                    "header": "불량 감소 및 경제성 확보",
+                    "sub": "",
+                    "metric": "클레임·폐기 감소",
+                    "body": "- 장기적으로 제품 불량률, 소비자 불만, 반품 및 폐기량 감소로 고객 신뢰도와 경제적 이익 동시 확보"
+                }
+            ],
+            "table_headers": [],
+            "table_rows": [],
+            "bottom_summary": "중요 공정에 관리 역량을 집중함으로써 제품 안전성 확보는 물론 불량·폐기 저감 효과를 함께 거둘 수 있습니다.",
+            "visual_prompt": "",
+            "script": (
+                "진행자: 현장에서 해썹 기준을 철저히 지키면 우리 공장과 작업자에게 어떤 실질적인 효과가 돌아올까요?\n"
+                "파트너: 모든 단계를 막연하게 관리하는 대신 위해가 발생할 수 있는 핵심 단계에 집중하니까 관리 효율성이 훨씬 높아지고요, 무엇보다 이물이나 미생물 사고로 인한 반품과 폐기량을 획기적으로 줄여 고객 신뢰를 지킬 수 있습니다!"
+                if dialogue_mode else
+                "해썹을 현장에 정착시키면 자율적인 위생관리 체계가 확립되고, 위해 발생 가능성이 높은 핵심 단계에 집중하여 관리 효율성이 극대화되며, 제품 불량과 반품·폐기 감소로 직결됩니다."
+            )
+        },
+        {
+            "layout": "SELF_AUDIT_2X2",
+            "type": "BODY",
+            "title": "HACCP 적용 추진 12절차 (7원칙 포함)",
+            "subtitle": "",
+            "content": "",
+            "cards": [
+                {
+                    "header": "준비 1~5단계 (기반 구축)",
+                    "sub": "",
+                    "metric": "",
+                    "body": "[V] 1. HACCP 팀 구성  /  2. 제품설명서 작성\n[V] 3. 용도 확인  /  4. 공정흐름도 작성  /  5. 공정흐름도 현장 확인"
+                },
+                {
+                    "header": "원칙 1~2 (6~7단계: 위해분석·CCP 결정)",
+                    "sub": "",
+                    "metric": "",
+                    "body": "[V] 6. 위해요소 분석 (원칙 1)\n[V] 7. 중요관리점(CCP) 결정 (원칙 2)"
+                },
+                {
+                    "header": "원칙 3~5 (8~10단계: 한계기준·모니터링·개선)",
+                    "sub": "",
+                    "metric": "",
+                    "body": "[V] 8. 한계기준(CL) 설정 (원칙 3)\n[V] 9. 모니터링 체계 확립 (원칙 4)\n[V] 10. 개선조치 방법 수립 (원칙 5)"
+                },
+                {
+                    "header": "원칙 6~7 (11~12단계: 검증 및 문서화)",
+                    "sub": "",
+                    "metric": "",
+                    "body": "[V] 11. 검증 절차 및 방법 수립 (원칙 6)\n[V] 12. 문서화 및 기록 유지 방법 설정 (원칙 7)"
+                }
+            ],
+            "table_headers": [],
+            "table_rows": [],
+            "bottom_summary": "오늘 PART 2에서 다룰 내용은 7원칙 중 '한계기준·모니터링·개선조치·기록유지'의 현장 무결점 실행입니다.",
+            "visual_prompt": "",
+            "script": (
+                "진행자: 해썹 시스템은 준비 5단계와 핵심 7원칙을 합쳐 총 12절차로 운영됩니다. 특히 8단계부터 12단계까지가 현장에서 매일 실행하시는 한계기준 준수, 모니터링, 개선조치, 그리고 기록 유지입니다.\n"
+                "파트너: 맞습니다! 아무리 기준서가 훌륭해도 현장에서 모니터링 주기를 놓치거나 이탈 시 개선조치가 즉시 이루어지지 않으면 무용지물이 되니까요. 바로 이어지는 PART 2에서 우리 공장 부서별 실행 기준을 정확히 확인해 보겠습니다!"
+                if dialogue_mode else
+                "해썹은 준비 5단계와 7원칙을 합친 12절차로 구성됩니다. 그중에서도 현장 담당자분들이 매일 수행하시는 한계기준 확인, 정시 모니터링, 이탈 시 즉각적인 개선조치와 기록 유지가 시스템의 핵심 꽃이라고 할 수 있습니다."
+            )
+        }
+    ]
+
 def load_default_leader_photos_from_repo():
     photos = {}
     role_map = {
@@ -695,7 +1384,6 @@ def generate_ai_illustration(slide_obj, fallback_topic, theme_style, openai_key=
     )
     full_prompt = style_prefix + tailored_prompt
 
-    # 1) 유료 Gemini 정식 이미지 생성 모델 순차 호출
     if gemini_key:
         client = get_genai_client(gemini_key)
         candidate_models = [
@@ -725,7 +1413,6 @@ def generate_ai_illustration(slide_obj, fallback_topic, theme_style, openai_key=
                         continue
                     break
 
-    # 2) OpenAI DALL-E 3 보조 호출
     if openai_key:
         try:
             headers = {"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"}
@@ -766,7 +1453,6 @@ def _split_script_chunks(text, max_chars=2600):
     return chunks if chunks else [text[:max_chars]]
 
 def _pcm_or_wav_to_mp3(raw_audio_bytes, mime_type, output_path, speed_rate=1.0):
-    """Gemini Native TTS가 반환하는 24kHz PCM 또는 WAV 오디오를 고음질 MP3로 변환합니다."""
     tmp_wav = output_path + "_raw.wav"
     try:
         if (mime_type and "wav" in mime_type.lower()) or raw_audio_bytes[:4] == b"RIFF":
@@ -796,7 +1482,6 @@ def _pcm_or_wav_to_mp3(raw_audio_bytes, mime_type, output_path, speed_rate=1.0):
                 pass
 
 def _auto_convert_to_two_speaker(script_text):
-    """단독 대본일지라도 2인 대화 모드가 켜져 있으면 남성 진행자부터 시작하는 교대 구조로 변환합니다."""
     if "진행자:" in script_text or "파트너:" in script_text:
         return script_text
     sents = [s.strip() for s in re.split(r'(?<=[.!?])\s+', script_text.strip()) if s.strip()]
@@ -809,10 +1494,7 @@ def _auto_convert_to_two_speaker(script_text):
     return "\n".join(lines)
 
 def enforce_opening_greeting(slides_data, dialogue_mode=True):
-    """
-    모든 생성·확장 완료 직후 첫 번째 슬라이드(slides_data[0])의 첫 문장이
-    반드시 '안녕하십니까, 식품안전팀 곽정혁입니다.'(남성 진행자 발화)로 시작하도록 강제 보정합니다.
-    """
+    """첫 번째 슬라이드(slides_data[0])의 첫 문장을 항상 '안녕하십니까, 식품안전팀 곽정혁입니다.'로 고정합니다."""
     if not slides_data:
         return slides_data
 
@@ -850,32 +1532,30 @@ def enforce_opening_greeting(slides_data, dialogue_mode=True):
 
     return slides_data
 
-def enforce_edu_year_consistency(slides_data, edu_year_num, edu_month_num):
-    """
-    AI가 표지(COVER) 제목·부제목이나 대본에서 교육 기준 연도를 2024년·2025년 등 과거 연도로
-    잘못 표기한 경우 사용자가 입력한 기준 연도(예: 2026년)로 일괄 교정하고 표지 하단 라벨을 동기화합니다.
-    """
+def enforce_edu_year_consistency(slides_data, edu_year_num, edu_month_num, custom_ym_label=None):
+    """표지(COVER) 및 슬라이드 내 교육 시기 연도 오기입을 입력한 기준 연도로 일괄 교정합니다."""
     if not slides_data:
         return slides_data
 
-    ym_label = f"{edu_year_num}년 {edu_month_num:02d}월"
+    ym_label = custom_ym_label or f"{edu_year_num}년 {edu_month_num:02d}월"
     wrong_ym_pattern = re.compile(rf"20\d{{2}}\s*년\s*0?{int(edu_month_num)}\s*월")
     correct_ym_text = f"{edu_year_num}년 {edu_month_num}월"
+    wrong_yq_pattern = re.compile(r"20\d{2}\s*년\s*([1-4])\s*분기")
 
     for s in slides_data:
         s["edu_ym_label"] = ym_label
         lay = s.get("layout", "")
 
-        # 표지(COVER)의 제목/부제목/본문에 들어간 모든 20XX년 표기를 입력한 교육 연도로 강제 일치
         if lay == "COVER":
             for field in ("title", "subtitle", "content"):
                 if s.get(field):
                     s[field] = re.sub(r"20\d{2}\s*년", f"{edu_year_num}년", str(s[field]))
 
-        # 전체 슬라이드 제목·부제목·대본 내 '20XX년 N월' 교육 시기 오기입 교정
         for field in ("title", "subtitle", "script"):
             if s.get(field):
-                s[field] = wrong_ym_pattern.sub(correct_ym_text, str(s[field]))
+                txt_val = wrong_ym_pattern.sub(correct_ym_text, str(s[field]))
+                txt_val = wrong_yq_pattern.sub(rf"{edu_year_num}년 \1분기", txt_val)
+                s[field] = txt_val
 
     return slides_data
 
@@ -887,7 +1567,7 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
     """
     clean_script = re.sub(r'[\*\#\[\]]', ' ', str(script_text)).strip()
     if not clean_script:
-        clean_script = "진행자: 다음 화면의 핵심 위생 수칙을 함께 확인해 보겠습니다."
+        clean_script = "진행자: 다음 화면의 핵심 기준을 함께 확인해 보겠습니다."
 
     engine = tts_config.get("engine", "Gemini TTS")
     gemini_key = tts_config.get("gemini_key", GEMINI_API_KEY).strip()
@@ -902,7 +1582,6 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
     speed_rate = float(tts_config.get("speed", 1.00))
     err_memo = ""
 
-    # 1) 유료 Gemini Native TTS (NotebookLM 동일 오디오 엔진)
     if "Gemini" in engine and gemini_key:
         client = get_genai_client(gemini_key)
         tts_models = [
@@ -913,7 +1592,7 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
         if gemini_dialogue:
             dialogue_script = _auto_convert_to_two_speaker(clean_script)
             tts_input_text = (
-                "아래 대본을 실제 인기 라디오나 사내 위생교육 방송에서 남성 메인 진행자(식품안전팀 곽정혁)와 보조 파트너가 마주 앉아 생동감 있게 대화하듯 자연스러운 한국어 구어체 호흡으로 읽어주세요:\n\n"
+                "아래 대본을 실제 인기 라디오나 사내 식품안전 교육 방송에서 남성 메인 진행자(식품안전팀 곽정혁)와 보조 파트너가 마주 앉아 생동감 있게 대화하듯 자연스러운 한국어 구어체 호흡으로 읽어주세요:\n\n"
                 + dialogue_script
             )
             speech_cfg = types.SpeechConfig(
@@ -937,7 +1616,7 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
         else:
             solo_clean = clean_script.replace("진행자:", "").replace("파트너:", "").strip()
             tts_input_text = (
-                "실제 사내 위생교육 남성 전문 강사(식품안전팀 곽정혁)가 현장 임직원들과 친근하게 눈을 맞추며 이야기하듯 자연스러운 한국어 구어체 억양과 호흡으로 읽어주세요:\n\n"
+                "실제 사내 위생·HACCP 전문 남성 강사(식품안전팀 곽정혁)가 현장 임직원들과 친근하게 눈을 맞추며 이야기하듯 자연스러운 한국어 구어체 억양과 호흡으로 읽어주세요:\n\n"
                 + solo_clean
             )
             speech_cfg = types.SpeechConfig(
@@ -974,7 +1653,6 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
                         continue
                     break
 
-    # 2) OpenAI TTS 호출
     plain_script = re.sub(r'(진행자|파트너)\s*:\s*', '', clean_script).strip()
     if "OpenAI" in engine and openai_key:
         headers = {"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"}
@@ -1010,7 +1688,6 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
                 meta = {"used_engine": f"OpenAI TTS ({m_try} / {safe_voice})", "warning": ""}
                 return (output_path, meta) if return_meta else output_path
 
-    # 3) Edge Neural TTS 폴백 (남성 보이스 기본)
     if EDGE_TTS_AVAILABLE:
         try:
             pct = int(round((speed_rate - 1.0) * 100))
@@ -1046,7 +1723,7 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
     return (output_path, meta) if return_meta else output_path
 
 # ==========================================
-# [9] Full HD (1920x1080) 고해상도 슬라이드 렌더링 엔진 (전 구간 Auto-Fit 잘림 0%)
+# [9] Full HD (1920x1080) 고해상도 슬라이드 렌더링 엔진 (6열 CCP_MATRIX & Auto-Fit 통합)
 # ==========================================
 def paste_image_contain(base_img, img_bytes, box_coords, bg_color=(248, 250, 252)):
     x1, y1, x2, y2 = box_coords
@@ -1134,7 +1811,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
     is_light = "10월" in theme_mode
     leader_photos = leader_photos or {}
 
-    # 1) 당부말씀 슬라이드 (긴 말씀도 100% 다 들어가도록 Auto-Fit 적용)
+    # 1) 당부말씀 슬라이드 (Auto-Fit)
     if layout in ("INTRO_1TOP_3BOT", "INTRO_4GRID"):
         draw.rectangle([(0, 0), (width, height)], fill=(244, 246, 250))
         title_txt = slide_data.get("title", "월간 위생교육 전 당부말씀")
@@ -1328,13 +2005,70 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         img.save(output_path, quality=95)
         return output_path
 
-    # 3) 표지 및 본론 슬라이드 (모든 박스·표·하단 배너 Auto-Fit 적용)
+    # 공통 테마 컬러 세팅
     draw_background_grid_hd(draw, width, height, theme_mode)
     text_main_col = (15, 23, 42) if is_light else (248, 250, 252)
     text_sub_col = (51, 65, 85) if is_light else (203, 213, 225)
     card_bg_col = (255, 255, 255) if is_light else (15, 28, 48)
     card_border_col = (30, 64, 175) if is_light else (16, 185, 129)
 
+    # 3) 분기 HACCP 전용 섹션 간지 슬라이드 (PART_DIVIDER)
+    if layout == "PART_DIVIDER":
+        bx1, by1, bx2, by2 = 160, 210, 1760, 870
+        draw.rounded_rectangle([(bx1 + 10, by1 + 10), (bx2 + 10, by2 + 10)], radius=28, fill=(203, 213, 225) if is_light else (5, 10, 20))
+        draw.rounded_rectangle([(bx1, by1), (bx2, by2)], radius=28, fill=card_bg_col, outline=card_border_col, width=5)
+        draw.rounded_rectangle([(bx1, by1), (bx2, by1 + 26)], radius=12, fill=card_border_col)
+
+        p_badge = slide_data.get("part_badge", "PART 02")
+        draw.rounded_rectangle([(790, by1 + 95), (1130, by1 + 170)], radius=36, fill=(30, 58, 138) if is_light else (6, 78, 59))
+        draw_autofit_textbox(
+            draw,
+            p_badge,
+            (810, by1 + 102, 1110, by1 + 163),
+            title_font_name,
+            max_font_size=36,
+            min_font_size=22,
+            fill=(255, 255, 255),
+            is_bold=True,
+            custom_font_paths=custom_paths,
+            align="center",
+            valign="center"
+        )
+
+        draw_autofit_textbox(
+            draw,
+            slide_data.get("title", "CCP 모니터링 담당자 교육"),
+            (bx1 + 90, by1 + 210, bx2 - 90, by1 + 380),
+            title_font_name,
+            max_font_size=68,
+            min_font_size=36,
+            fill=text_main_col,
+            is_bold=True,
+            custom_font_paths=custom_paths,
+            align="center",
+            valign="center"
+        )
+
+        draw.line([(560, by1 + 415), (1360, by1 + 415)], fill=card_border_col, width=4)
+
+        draw_autofit_textbox(
+            draw,
+            slide_data.get("subtitle", "부서별 한계기준 및 이상 발생 시 즉각 조치 매뉴얼"),
+            (bx1 + 100, by1 + 445, bx2 - 100, by2 - 70),
+            body_font_name,
+            max_font_size=32,
+            min_font_size=18,
+            fill=text_sub_col,
+            is_bold=False,
+            custom_font_paths=custom_paths,
+            align="center",
+            valign="center"
+        )
+        draw.text((width - 205, height - 50), f"Page {slide_idx + 1} / {total_slides}", font=f_small, fill=text_sub_col)
+        img.save(output_path, quality=95)
+        return output_path
+
+    # 4) 표지 슬라이드 (COVER)
     if layout == "COVER":
         box_x1, box_y1, box_x2, box_y2 = 110, 150, 1810, 930
         draw.rounded_rectangle([(box_x1 + 8, box_y1 + 8), (box_x2 + 8, box_y2 + 8)], radius=26, fill=(203, 213, 225) if is_light else (5, 10, 20))
@@ -1389,7 +2123,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         img.save(output_path, quality=95)
         return output_path
 
-    # 공통 상단 타이틀 바 (긴 제목도 잘리지 않도록 Auto-Fit)
+    # 5) 본론 공통 상단 타이틀 바
     header_bg = (30, 58, 138) if is_light else (15, 28, 48)
     draw.rectangle([(60, 44), (1860, 150)], fill=header_bg, outline=card_border_col, width=3)
     draw.rectangle([(60, 44), (82, 150)], fill=(56, 189, 248) if is_light else (16, 185, 129))
@@ -1409,7 +2143,118 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
     has_bottom_banner = bool(str(slide_data.get("bottom_summary", "")).strip())
     content_bottom_y = 964 if has_bottom_banner else 994
 
-    if layout == "TABLE_MATRIX" and slide_data.get("table_headers") and slide_data.get("table_rows"):
+    # 5-A) 분기 HACCP 전용 6열 비대칭 CCP_MATRIX 레이아웃 (개선조치 와이드 배정 + 행 높이 비례 배분)
+    if layout == "CCP_MATRIX" and slide_data.get("table_headers") and slide_data.get("table_rows"):
+        headers = slide_data["table_headers"]
+        rows = slide_data["table_rows"]
+        table_x1, table_y1, table_x2, table_y2 = 60, 172, 1860, content_bottom_y
+        total_tw = table_x2 - table_x1
+
+        ratios = [0.08, 0.09, 0.13, 0.19, 0.13, 0.38]
+        if len(headers) != 6:
+            ratios = [1.0 / max(1, len(headers))] * max(1, len(headers))
+
+        col_edges = [table_x1]
+        acc_w = 0
+        for idx_r, rt in enumerate(ratios):
+            if idx_r == len(ratios) - 1:
+                col_edges.append(table_x2)
+            else:
+                acc_w += int(round(total_tw * rt))
+                col_edges.append(table_x1 + acc_w)
+
+        th_h = 74
+        for c_i, h_text in enumerate(headers):
+            cx1, cx2 = col_edges[c_i], col_edges[c_i + 1]
+            draw.rectangle([(cx1, table_y1), (cx2, table_y1 + th_h)], fill=(30, 64, 175) if is_light else (6, 78, 59), outline=card_border_col, width=3)
+            draw_autofit_textbox(
+                draw,
+                str(h_text),
+                (cx1 + 10, table_y1 + 8, cx2 - 10, table_y1 + th_h - 8),
+                title_font_name,
+                max_font_size=25,
+                min_font_size=14,
+                fill=(255, 255, 255),
+                is_bold=True,
+                custom_font_paths=custom_paths,
+                align="center",
+                valign="center"
+            )
+
+        avail_h = table_y2 - (table_y1 + th_h)
+        row_weights = []
+        for r_data in rows:
+            act_txt = str(r_data[5]) if len(r_data) > 5 else ""
+            lim_txt = str(r_data[3]) if len(r_data) > 3 else ""
+            est_lines = max(
+                3,
+                sum(max(1, len(ln) // 34 + 1) for ln in act_txt.split("\n")),
+                sum(max(1, len(ln) // 16 + 1) for ln in lim_txt.split("\n"))
+            )
+            row_weights.append(float(est_lines))
+
+        w_sum = sum(row_weights) if sum(row_weights) > 0 else len(rows)
+        min_rh = min(135, avail_h // max(1, len(rows)))
+        raw_heights = [max(min_rh, int(avail_h * (w / w_sum))) for w in row_weights]
+        h_diff = avail_h - sum(raw_heights)
+        if raw_heights:
+            largest_i = max(range(len(raw_heights)), key=lambda k: raw_heights[k])
+            raw_heights[largest_i] = max(60, raw_heights[largest_i] + h_diff)
+
+        cur_ry = table_y1 + th_h
+        for r_i, r_data in enumerate(rows):
+            ry1 = cur_ry
+            ry2 = table_y2 if r_i == len(rows) - 1 else (ry1 + raw_heights[r_i])
+            cur_ry = ry2
+            row_bg = (255, 255, 255) if (is_light and r_i % 2 == 0) else ((239, 246, 255) if is_light else (17, 32, 56))
+
+            for c_i in range(len(headers)):
+                cx1, cx2 = col_edges[c_i], col_edges[c_i + 1]
+                cell_txt = str(r_data[c_i]) if c_i < len(r_data) else ""
+                cell_bg = row_bg
+                cell_fg = text_sub_col
+                is_b = False
+                c_align = "left"
+
+                if c_i == 0:
+                    is_b = True
+                    c_align = "center"
+                    if "B" in cell_txt.upper():
+                        cell_bg = (220, 252, 231) if is_light else (6, 78, 59)
+                        cell_fg = (22, 101, 52) if is_light else (167, 243, 208)
+                    elif "P" in cell_txt.upper():
+                        cell_bg = (219, 234, 254) if is_light else (30, 58, 138)
+                        cell_fg = (30, 64, 175) if is_light else (191, 219, 254)
+                    else:
+                        cell_fg = text_main_col
+                elif c_i == 1:
+                    is_b = True
+                    c_align = "center"
+                    cell_fg = text_main_col
+                elif c_i == 3:
+                    is_b = True
+                    cell_fg = (185, 28, 28) if is_light else (252, 165, 165)
+                elif c_i in (2, 4):
+                    c_align = "center"
+
+                draw.rectangle([(cx1, ry1), (cx2, ry2)], fill=cell_bg, outline=card_border_col, width=2)
+                pad_x = 12 if c_i in (0, 1) else 16
+                draw_autofit_textbox(
+                    draw,
+                    cell_txt,
+                    (cx1 + pad_x, ry1 + 10, cx2 - pad_x, ry2 - 10),
+                    title_font_name if is_b else body_font_name,
+                    max_font_size=25 if c_i in (0, 1) else (23 if c_i < 5 else 22),
+                    min_font_size=11,
+                    fill=cell_fg,
+                    is_bold=is_b,
+                    custom_font_paths=custom_paths,
+                    align=c_align,
+                    valign="center",
+                    line_spacing_ratio=0.28
+                )
+
+    elif layout == "TABLE_MATRIX" and slide_data.get("table_headers") and slide_data.get("table_rows"):
         headers = slide_data["table_headers"]
         rows = slide_data["table_rows"]
         col_cnt = max(1, len(headers))
@@ -1494,7 +2339,6 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
             header_right_x = rx2 - 24
 
             if metric_str:
-                # 뱃지 폭이 너무 넓어 제목을 침범하지 않도록 최대 290px 내 자동 맞춤
                 f_badge_m = load_pil_font(title_font_name, 25, is_bold=True, custom_font_paths=custom_paths)
                 m_bb = draw.textbbox((0, 0), metric_str, font=f_badge_m)
                 mw = min(290, (m_bb[2] - m_bb[0]))
@@ -1642,9 +2486,10 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                     line_spacing_ratio=0.30
                 )
 
-    # 하단 핵심 원칙 배너 (긴 문장도 2~3줄 자동 축소·중앙 정렬되어 끝까지 100% 표시)
     bottom_banner = str(slide_data.get("bottom_summary", "")).strip()
     if bottom_banner:
+        b_prefix = str(slide_data.get("banner_prefix", "핵심 원칙")).strip()
+        full_banner_txt = f"{b_prefix}: {bottom_banner}" if b_prefix else bottom_banner
         draw.rounded_rectangle(
             [(65, 978), (1685, 1064)],
             radius=12,
@@ -1654,7 +2499,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         )
         draw_autofit_textbox(
             draw,
-            f"핵심 원칙: {bottom_banner}",
+            full_banner_txt,
             (90, 984, 1665, 1058),
             body_font_name,
             max_font_size=25,
@@ -1669,9 +2514,8 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
     draw.text((width - 205, height - 50), f"Page {slide_idx + 1} / {total_slides}", font=f_small, fill=text_sub_col)
     img.save(output_path, quality=95)
     return output_path
-
 # ==========================================
-# [10] 고해상도 이미지 기반 파워포인트(.pptx) 생성기
+# [10] 고해상도 이미지 기반 파워포인트(.pptx) 생성기 및 고정 슬라이드 빌더
 # ==========================================
 def generate_highres_image_pptx(slides_data, font_config, theme_mode, leader_photos=None):
     prs = Presentation()
@@ -1701,21 +2545,21 @@ def generate_highres_image_pptx(slides_data, font_config, theme_mode, leader_pho
     pptx_io.seek(0)
     return pptx_io.getvalue()
 
-def build_fixed_event_slide(month_int, rank1, rank2, rank3, prize_amount="10,000원", prize_item="상당의 커피 기프티콘 증정", dialogue_mode=True, year_int=None):
+def build_fixed_event_slide(month_int, rank1, rank2, rank3, prize_amount="10,000원", prize_item="상당의 커피 기프티콘 증정", dialogue_mode=True, year_int=None, edu_label="정기 위생교육"):
     month_str = f"{month_int}월"
     ym_full = f"{year_int}년 {month_str}" if year_int else month_str
     ranks_str = f"{rank1}번째, {rank2}번째, {rank3}번째"
     if dialogue_mode:
         script_text = (
-            f"진행자: 자, 오늘 함께 살펴본 {ym_full} 정기 위생교육 내용은 여기까지입니다! 현장에서 늘 애써주시는 아산공장 임직원 여러분 정말 고생 많으셨습니다.\n"
-            f"파트너: 맞습니다! 그리고 여러분이 가장 기다리시는 시간이죠, {month_str} 위생교육 퀴즈 이벤트 소식도 안내해 주셔야죠!\n"
-            f"진행자: 네, 이번 {month_str}에는 위생교육 퀴즈 만점자분들 중에서 순번 {rank1}번째, {rank2}번째, 그리고 {rank3}번째로 제출해 주신 행운의 주인공 세 분께 {prize_amount} {prize_item} 혜택을 드립니다!\n"
-            f"파트너: 오늘 배운 핵심 수칙들 가볍게 복습하시면서 지금 바로 퀴즈 참여하시고, 기분 좋은 커피 기프티콘의 주인공이 되어보세요! 오늘도 안전한 하루 보내세요, 감사합니다!"
+            f"진행자: 자, 오늘 함께 살펴본 {ym_full} {edu_label} 내용은 여기까지입니다! 현장에서 늘 애써주시는 아산공장 임직원 여러분 정말 고생 많으셨습니다.\n"
+            f"파트너: 맞습니다! 그리고 여러분이 기다리시는 {month_str} 교육 퀴즈 이벤트 소식도 안내해 주셔야죠!\n"
+            f"진행자: 네, 이번 {month_str}에는 퀴즈 만점자분들 중에서 순번 {rank1}번째, {rank2}번째, 그리고 {rank3}번째로 제출해 주신 행운의 주인공 세 분께 {prize_amount} {prize_item} 혜택을 드립니다!\n"
+            f"파트너: 오늘 배운 핵심 기준들 가볍게 복습하시면서 지금 바로 퀴즈 참여하시고, 기분 좋은 커피 기프티콘의 주인공이 되어보세요! 오늘도 안전한 하루 보내세요, 감사합니다!"
         )
     else:
         script_text = (
-            f"자, 오늘 준비한 {ym_full} 정기 위생교육 내용은 여기까지입니다! 현장에서 늘 애써주시는 임직원 여러분 정말 고생 많으셨습니다. "
-            f"끝으로 기다리시던 {month_str} 위생교육 이벤트 안내드릴게요! "
+            f"자, 오늘 준비한 {ym_full} {edu_label} 내용은 여기까지입니다! 현장에서 늘 애써주시는 임직원 여러분 정말 고생 많으셨습니다. "
+            f"끝으로 기다리시던 {month_str} 교육 이벤트 안내드릴게요! "
             f"이번 {month_str}에는 퀴즈 만점자분들 중 순번 {rank1}번째, {rank2}번째, 그리고 {rank3}번째로 제출해 주신 행운의 주인공 세 분께 "
             f"{prize_amount} {prize_item} 혜택을 드립니다. 지금 바로 퀴즈도 푸시고 시원한 커피 기프티콘의 주인공이 되어보세요! 감사합니다."
         )
@@ -1723,7 +2567,7 @@ def build_fixed_event_slide(month_int, rank1, rank2, rank3, prize_amount="10,000
         "layout": "OUTRO_EVENT",
         "type": "OUTRO",
         "title": f"{month_str} 위생교육 이벤트 안내",
-        "subtitle": f"마지막으로 {month_str} 위생교육 이벤트 안내입니다!",
+        "subtitle": f"마지막으로 {month_str} 교육 이벤트 안내입니다!",
         "event_month": month_str,
         "event_ranks": ranks_str,
         "event_prize_highlight": prize_amount,
@@ -1737,6 +2581,122 @@ def build_fixed_event_slide(month_int, rank1, rank2, rank3, prize_amount="10,000
         "script": script_text
     }
 
+def build_haccp_cover_and_toc_slides(edu_period_str, main_title, part1_topic, active_team_count, dialogue_mode=True, has_intro_before=False):
+    """분기 HACCP·CCP 교육 전용 표지(COVER)와 2파트 목차(TOC_STEP) 슬라이드를 생성합니다."""
+    opening_prefix = "" if has_intro_before else f"{MANDATORY_OPENING_LINE} "
+    if dialogue_mode:
+        cover_script = (
+            f"진행자: {opening_prefix}연세유업 아산공장 현장 실무자 및 CCP 모니터링 담당자 여러분, 이번 시간은 {edu_period_str} 정기 HACCP 교육으로 함께합니다.\n"
+            f"파트너: 네, 반갑습니다! 오늘 교육은 크게 두 파트로 나누어 진행되는데요, 먼저 '{part1_topic}' 핵심 이론을 살펴본 뒤 각 부서별 CCP 한계기준과 이탈 시 즉각 조치 매뉴얼을 무결점 기준으로 점검해 보겠습니다!"
+        )
+        toc_script = (
+            f"진행자: 오늘 교육 목차를 한눈에 살펴보겠습니다. PART 1에서는 '{part1_topic}'를 주제로 핵심 원리와 현장 적용 포인트를 알아보고요.\n"
+            f"파트너: 이어지는 PART 2에서는 아산공장 총 {active_team_count}개 팀·품목의 CCP 모니터링 담당자분들이 반드시 숙지하셔야 할 한계기준과 이상 발생 시 즉각 조치 절차를 팀별로 꼼꼼히 짚어드리겠습니다."
+        )
+    else:
+        cover_script = (
+            f"{opening_prefix}연세유업 아산공장 현장 실무자 및 CCP 담당자 여러분, 지금부터 {edu_period_str} 정기 HACCP 교육을 시작하겠습니다. "
+            f"이번 교육에서는 '{part1_topic}' 핵심 이론과 부서별 중요관리점 모니터링 무결점 행동 지침을 차례로 살펴보겠습니다."
+        )
+        toc_script = (
+            f"오늘 교육은 두 가지 파트로 진행됩니다. 첫 번째 파트에서는 '{part1_topic}'에 대해 알아보고, "
+            f"두 번째 파트에서는 총 {active_team_count}개 팀·품목별 CCP 한계기준과 이탈 시 개선조치 매뉴얼을 상세히 점검하겠습니다."
+        )
+
+    cover_slide = {
+        "layout": "COVER",
+        "type": "COVER",
+        "title": main_title,
+        "subtitle": f"{edu_period_str} 현장 실무자 및 CCP 담당자 정기 교육",
+        "content": "",
+        "cards": [],
+        "table_headers": [],
+        "table_rows": [],
+        "bottom_summary": "",
+        "visual_prompt": "Isometric 3D technical illustration of a modern dairy factory smart HACCP control system with pasteurization tank, inline filter, metal detector, and digital critical control point dashboard, centered full view, strictly no text or letters",
+        "script": cover_script
+    }
+
+    toc_slide = {
+        "layout": "TOC_STEP",
+        "type": "TOC",
+        "title": "교육 목차 (HACCP & CCP Curriculum)",
+        "subtitle": "",
+        "content": "",
+        "cards": [
+            {
+                "header": "PART 01. HACCP 핵심 이론 및 기준",
+                "sub": "",
+                "metric": "PART 01",
+                "body": f"- 이번 분기 핵심 테마: {part1_topic}\n- 식품안전관리인증기준(HACCP)의 핵심 원리 및 현장 관리 포인트 이해"
+            },
+            {
+                "header": "PART 02. CCP 모니터링 담당자 교육",
+                "sub": "",
+                "metric": f"총 {active_team_count}개 팀·품목",
+                "body": "- 부서·품목별 중요관리점(CCP) 위해요소 및 한계기준(CL) 숙지\n- 모니터링 주기·방법 및 한계기준 이탈 시 즉각 개선조치 매뉴얼"
+            }
+        ],
+        "table_headers": [],
+        "table_rows": [],
+        "bottom_summary": "사전 예방적 HACCP 원리 이해부터 현장 CCP 무결점 모니터링·개선조치까지 완벽히 숙지합니다.",
+        "visual_prompt": "",
+        "script": toc_script
+    }
+    return [cover_slide, toc_slide]
+
+def build_haccp_closing_slide(edu_period_str, active_team_count, dialogue_mode=True):
+    """이벤트 페이지가 생략되는 분기 HACCP 교육에서 마무리를 깔끔하게 맺어주는 핵심 수칙 요약 슬라이드입니다."""
+    if dialogue_mode:
+        sc = (
+            f"진행자: 자, 이렇게 해서 {edu_period_str} 정기 HACCP 이론부터 총 {active_team_count}개 팀·품목의 CCP 모니터링 및 개선조치 매뉴얼까지 모두 확인해 보았습니다.\n"
+            f"파트너: 현장에서 한계기준 이탈이 발생했을 때 가장 중요한 건 임의로 판단해 넘기지 않고 즉시 작업을 중지하거나 정해진 절차대로 재살균·분리보관·보고를 실행하는 거잖아요!\n"
+            f"진행자: 맞습니다. 오늘 짚어드린 각 공정의 온도, 시간, 여과망 메쉬, 금속검출 감도 기준을 다시 한번 현장에서 점검해 주시고, 무결점 식품 안전을 함께 지켜주시기 바랍니다. 임직원 여러분 고생 많으셨습니다, 감사합니다!"
+        )
+    else:
+        sc = (
+            f"이상으로 {edu_period_str} 정기 HACCP 교육과 총 {active_team_count}개 팀·품목별 CCP 모니터링 행동 지침 교육을 모두 마치겠습니다. "
+            f"현장 담당자 여러분께서는 정해진 모니터링 주기를 철저히 준수하시고, 한계기준 이탈 발생 시 매뉴얼에 따른 즉각 보고와 개선조치를 무결점으로 실행해 주시기 바랍니다. 고생 많으셨습니다, 감사합니다."
+        )
+    return {
+        "layout": "SELF_AUDIT_2X2",
+        "type": "OUTRO",
+        "title": "CCP 모니터링 담당자 4대 무결점 행동 수칙",
+        "subtitle": "",
+        "content": "",
+        "cards": [
+            {
+                "header": "1. 한계기준(CL) 정확 숙지",
+                "sub": "",
+                "metric": "",
+                "body": "[V] 본인 담당 공정의 살균·멸균 온도, 유량(시간), 여과망 규격(Mesh), 금속검출 감도 기준을 오차 없이 숙지했는가?"
+            },
+            {
+                "header": "2. 정시 모니터링 및 실측 기록",
+                "sub": "",
+                "metric": "",
+                "body": "[V] 작업 전·중·후 정해진 모니터링 주기를 엄수하고, 확인 즉시 실제 측정값을 정확하게 기록하고 있는가?"
+            },
+            {
+                "header": "3. 이탈 시 즉시 정지·격리·개선조치",
+                "sub": "",
+                "metric": "",
+                "body": "[V] 한계기준 이탈 발견 즉시 생산 중단·밸브 전환·이전 모니터링 시점 이후 생산분 격리 및 재검사를 실행하는가?"
+            },
+            {
+                "header": "4. 즉시 보고 및 재발 방지 검증",
+                "sub": "",
+                "metric": "",
+                "body": "[V] 이상 발생 시 소속 팀장 및 품질안전부문에 즉시 보고하고 원인 제거·설비 정비 후 재가동 절차를 준수하는가?"
+            }
+        ],
+        "table_headers": [],
+        "table_rows": [],
+        "bottom_summary": "기록하지 않은 것은 관리하지 않은 것이며, 한계기준 이탈 시 즉각 조치가 연세유업 고객 신뢰의 핵심입니다.",
+        "visual_prompt": "",
+        "script": sc
+    }
+
 def media_worker(idx, slide_data, total_slides, temp_dir, font_config, theme_mode, tts_config, leader_photos):
     img_path = os.path.join(temp_dir, f"slide_{idx:03d}.png")
     audio_path = os.path.join(temp_dir, f"audio_{idx:03d}.mp3")
@@ -1745,9 +2705,10 @@ def media_worker(idx, slide_data, total_slides, temp_dir, font_config, theme_mod
     return idx, img_path, audio_path
 
 # ==========================================
-# [11] Gemini 3.8 Flash 기획 및 10~15분 심층/대화형 대본 확장 엔진
+# [11] Gemini 3.8 Flash 기획 · PART 1 격리형 웹 검색 · 10~15분 대본 확장 엔진
 # ==========================================
 def generate_ai_storyboard(topic, edu_year_num, edu_month_str, body_slide_count, intro_config, uploaded_gemini_files, extra_source_text, dialogue_mode=True):
+    """[월간 정기 위생교육 전용] 웹 검색(tools)이 물리적으로 차단된 상태에서 첨부 자료 기반으로 기획합니다."""
     client = get_genai_client(GEMINI_API_KEY)
     generation_config = types.GenerateContentConfig(temperature=0.25, max_output_tokens=65536)
     edu_ym_full = f"{edu_year_num}년 {edu_month_str}"
@@ -1867,7 +2828,124 @@ def generate_ai_storyboard(topic, edu_year_num, edu_month_str, body_slide_count,
                 continue
             return None, None, f"AI 기획안 생성 오류 ({PLANNING_MODEL}): {e}"
 
-def generate_scripts_for_existing_pdf(pdf_pages_info, edu_year_num, edu_month_str, topic, dialogue_mode=True, has_intro_before=False):
+def generate_haccp_part1_slides(
+    part1_topic,
+    edu_period_str,
+    part1_slide_count,
+    uploaded_gemini_files,
+    extra_source_text,
+    dialogue_mode=True,
+    use_web_search=False
+):
+    """
+    [분기 HACCP 교육 — PART 1 이론 파트 전용 생성기]
+    - 오직 이 함수에서 `use_web_search=True`일 때만 오늘 날짜 기준 GoogleSearch 도구가 활성화됩니다.
+    - PART 2(팀별 CCP 마스터 표)와는 완전히 격리되어 있으므로 사내 CCP 기준에는 어떠한 영향도 주지 않습니다.
+    """
+    client = get_genai_client(GEMINI_API_KEY)
+    today_iso = datetime.date.today().strftime("%Y-%m-%d")
+
+    if use_web_search:
+        gen_cfg = types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=65536,
+            tools=[types.Tool(google_search=types.GoogleSearch())]
+        )
+        source_policy = (
+            f"[실시간 웹 검색 그라운딩 활성화 (기준일: {today_iso})]:\n"
+            f"- 오늘 날짜({today_iso}) 기준으로 대한민국 식품의약품안전처(MFDS) 및 한국식품안전관리인증원(KAHACCP)의 공식 고시·가이드라인을 검색하여 '{part1_topic}'에 대한 정확한 팩트만 정리하십시오.\n"
+            f"- 확인되지 않은 사내 고유 설비 번호나 임의의 한계기준 수치는 절대 추정·창작하지 마십시오."
+        )
+    else:
+        gen_cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=65536)
+        source_policy = (
+            "[오프라인 표준 지식 / 첨부 문서 기반 모드]:\n"
+            "- 첨부된 참고 자료나 텍스트가 있으면 그 내용을 최우선으로 반영하고, 첨부 자료가 없으면 검증된 식품 및 축산물 안전관리인증기준(HACCP) 표준 이론과 원칙만 정확히 기술하십시오.\n"
+            "- 확인되지 않은 수치나 사내 고유 설비명은 절대 추정·창작하지 마십시오."
+        )
+
+    spk_rule = (
+        "반드시 남성 메인 진행자(`진행자:` = 식품안전팀 곽정혁)와 보조 진행자(`파트너:`) 두 명이 자연스럽게 묻고 답하는 대화 형식(`진행자: ...\\n파트너: ...`)으로 작성하십시오."
+        if dialogue_mode else
+        "연세유업 아산공장 식품안전팀 곽정혁 강사가 현장 실무자에게 알기 쉽게 설명하는 1인 구어체로 작성하십시오."
+    )
+
+    prompt = f"""
+    당신은 연세유업 아산공장 식품안전팀의 HACCP 전문 강사입니다.
+    이번 `{edu_period_str} 정기 HACCP 교육`의 **PART 1 이론 파트** 본론 슬라이드 정확히 **{part1_slide_count}장**을 설계하십시오.
+    (※ 표지, 목차, 그리고 PART 2 부서별 CCP 모니터링 표는 별도 파이썬 엔진이 자동 결합하므로 절대 생성하지 마십시오! 오직 PART 1 이론 본론 슬라이드 {part1_slide_count}장만 생성하십시오.)
+
+    [PART 1 핵심 주제]: {part1_topic}
+    {source_policy}
+
+    [레이아웃 구성 규칙]:
+    - {part1_slide_count}장 중 최소 절반 이상은 `"SPLIT_VISUAL"` 레이아웃(좌측 3D 도면 `visual_prompt` 영문 작성 + 우측 핵심 카드 2~3개)으로 배정하고, 내용 성격에 따라 `"CARDS_3COL"`, `"TABLE_MATRIX"`, `"SELF_AUDIT_2X2"`를 조화롭게 사용하십시오.
+    - 카드 본문(`body`) 줄머리는 하이픈(`- `)만 사용하고, 문장이 도중에 끊기지 않도록 완결된 형태로 작성하십시오.
+    - `visual_prompt`에는 반드시 `"strictly no text or letters"`를 포함하십시오.
+    - [성우 대본 규칙]: {spk_rule}
+
+    먼저 <pre_calc> 태그에 구성을 요약하고 <json_output> 태그 안에 순수 JSON 배열(정확히 {part1_slide_count}개 객체)만 출력하십시오. (축약 절대 금지)
+    <pre_calc>
+    PART 1 설계 요약
+    </pre_calc>
+    <json_output>
+    [
+      {{
+        "layout": "SPLIT_VISUAL",
+        "type": "BODY",
+        "title": "슬라이드 제목",
+        "subtitle": "",
+        "content": "",
+        "cards": [
+          {{"header": "핵심 항목 1", "sub": "", "metric": "강조 키워드", "body": "- 핵심 설명 1\\n- 핵심 설명 2"}}
+        ],
+        "table_headers": [],
+        "table_rows": [],
+        "bottom_summary": "한 줄 핵심 원칙 요약",
+        "visual_prompt": "Isometric 3D technical illustration of ..., strictly no text or letters",
+        "script": "진행자: ...\\n파트너: ..."
+      }}
+    ]
+    </json_output>
+    """
+
+    payload = []
+    if uploaded_gemini_files:
+        payload.extend(uploaded_gemini_files)
+    if extra_source_text.strip():
+        payload.append(f"[최우선 반영 참고 원문]:\n{extra_source_text}")
+    payload.append(prompt)
+
+    for attempt in range(3):
+        try:
+            current_cfg = gen_cfg
+            # 만약 웹 검색 도구 호출 중 일시적 호환 이슈 발생 시 마지막 재시도에서 안전하게 기본 설정 호출
+            if attempt == 2 and use_web_search:
+                current_cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=65536)
+            resp = client.models.generate_content(
+                model=PLANNING_MODEL,
+                contents=payload,
+                config=current_cfg
+            )
+            raw_text = resp.text
+            pre_match = re.search(r'<pre_calc>(.*?)</pre_calc>', raw_text, re.DOTALL)
+            pre_log = pre_match.group(1).strip() if pre_match else ""
+
+            json_match = re.search(r'<json_output>(.*?)</json_output>', raw_text, re.DOTALL)
+            json_str = json_match.group(1).strip() if json_match else raw_text
+            json_str = re.sub(r'^```json\s*', '', json_str)
+            json_str = re.sub(r'^```\s*', '', json_str)
+            json_str = re.sub(r'\s*```$', '', json_str).strip()
+
+            slides_data = json.loads(json_str)
+            return slides_data, pre_log, None
+        except Exception as e:
+            if attempt < 2:
+                time.sleep(3)
+                continue
+            return None, None, f"HACCP PART 1 생성 오류: {e}"
+
+def generate_scripts_for_existing_pdf(pdf_pages_info, edu_year_num, edu_month_str, topic, dialogue_mode=True, has_intro_before=False, edu_type_label="정기 위생교육"):
     client = get_genai_client(GEMINI_API_KEY)
     edu_ym_full = f"{edu_year_num}년 {edu_month_str}"
     slides_text_dump = "\n\n".join([f"[슬라이드 {p['page_num']} 텍스트]:\n{p['text']}" for p in pdf_pages_info])
@@ -1882,9 +2960,9 @@ def generate_scripts_for_existing_pdf(pdf_pages_info, edu_year_num, edu_month_st
         f"실제 남성 전문 강사(식품안전팀 곽정혁)가 현장 작업자들과 눈을 맞추며 친근하게 설명하는 1인 구어체 내레이션으로 작성하십시오. {first_page_rule}"
     )
     prompt = f"""
-    다음은 연세유업 아산공장 '{edu_ym_full} 정기 위생교육 ({topic})' 슬라이드 총 {len(pdf_pages_info)}장의 텍스트입니다.
+    다음은 연세유업 아산공장 '{edu_ym_full} {edu_type_label} ({topic})' 슬라이드 총 {len(pdf_pages_info)}장의 텍스트입니다.
     슬라이드 1번부터 {len(pdf_pages_info)}번까지 단 한 장도 빠짐없이 대본(script)을 작성하십시오.
-    (※ 교육 기준 연월은 `{edu_ym_full}`이므로 교육 시기를 말할 때 과거 연도로 잘못 말하지 않도록 주의하십시오.)
+    (※ 교육 기준 시기는 `{edu_ym_full}`이므로 과거 연도로 잘못 말하지 않도록 주의하십시오.)
     {spk_rule}
     원문에 있는 수치는 100% 정확하게 전달하고 없는 사실을 추측하지 마십시오.
 
@@ -1901,10 +2979,21 @@ def generate_scripts_for_existing_pdf(pdf_pages_info, edu_year_num, edu_month_st
     clean_j = re.sub(r'^```json\s*|\s*```$', '', resp.text.strip(), flags=re.MULTILINE).strip()
     return json.loads(clean_j)
 
-def expand_scripts_for_target_duration(slides_data, topic, edu_year_num, edu_month_str, target_minutes, voice_speed=1.00, extra_source_text="", dialogue_mode=True):
+def expand_scripts_for_target_duration(
+    slides_data,
+    topic,
+    edu_year_num,
+    edu_month_str,
+    target_minutes,
+    voice_speed=1.00,
+    extra_source_text="",
+    dialogue_mode=True,
+    edu_type_label="정기 위생교육"
+):
     """
-    말하기 속도를 늦추지 않고 목표 시간(10~15분)을 채우기 위해,
-    4장 단위 병렬 배치로 슬라이드별 대본을 팩트 기반 심층 대화/강의로 확장합니다.
+    말하기 속도를 늦추지 않고 목표 시간(10~15분)을 채우기 위해 4장 단위 병렬 배치로 대본을 심층 확장합니다.
+    ※ 이 함수에는 웹 검색(tools)이 절대 연결되지 않으므로 외부 데이터 환각이 발생하지 않으며,
+       특히 'CCP_MATRIX' 슬라이드는 표에 적힌 한계기준·주기·설비명·개선조치 수치를 100% 오차 없이 전달합니다.
     """
     if not slides_data or target_minutes <= 4:
         return slides_data
@@ -1920,21 +3009,24 @@ def expand_scripts_for_target_duration(slides_data, topic, edu_year_num, edu_mon
     weights = []
     for s in slides_data:
         lay = s.get("layout", "BODY")
-        if lay in ("INTRO_1TOP_3BOT", "INTRO_4GRID"):
+        if lay == "CCP_MATRIX":
+            row_cnt_bonus = 0.15 * max(0, len(s.get("table_rows", [])) - 1)
+            weights.append(1.30 + row_cnt_bonus)
+        elif lay in ("INTRO_1TOP_3BOT", "INTRO_4GRID"):
             weights.append(1.35)
-        elif lay in ("COVER", "TOC_STEP", "OUTRO_EVENT"):
-            weights.append(0.75)
+        elif lay in ("COVER", "TOC_STEP", "OUTRO_EVENT", "PART_DIVIDER"):
+            weights.append(0.70)
         else:
-            weights.append(1.10)
+            weights.append(1.08)
     weight_sum = sum(weights) if sum(weights) > 0 else len(slides_data)
 
-    slide_targets = [max(250, int(total_target_chars * (w / weight_sum))) for w in weights]
+    slide_targets = [max(220, int(total_target_chars * (w / weight_sum))) for w in weights]
     source_excerpt = extra_source_text[:6000] if extra_source_text else ""
 
     mode_guide = (
-        f"반드시 `진행자: ...\\n파트너: ...` 형태의 2인 대담 형식을 유지하십시오! (`진행자:`는 남성 메인 강사인 식품안전팀 곽정혁 본인, `파트너:`는 보조 진행자입니다. 괄호 없이 `진행자:`와 `파트너:`만 표기) 특히 `slide_idx: 0`번(첫 번째 슬라이드)의 첫 문장은 반드시 `진행자: {MANDATORY_OPENING_LINE}` 로 시작해야 합니다! 한 슬라이드 안에서 진행자와 파트너가 4~6번 이상 자연스럽게 질문·공감·예시 설명을 주고받으며 진짜 사람끼리 대화하는 느낌을 극대화하십시오. (발화자 이름 글자 수는 제외한 순수 대사 분량이 목표 글자 수를 넘어야 합니다.)"
+        f"반드시 `진행자: ...\\n파트너: ...` 형태의 2인 대담 형식을 유지하십시오! (`진행자:`는 남성 메인 강사인 식품안전팀 곽정혁 본인, `파트너:`는 보조 진행자입니다. 괄호 없이 `진행자:`와 `파트너:`만 표기) 특히 `slide_idx: 0`번(첫 번째 슬라이드)의 첫 문장은 반드시 `진행자: {MANDATORY_OPENING_LINE}` 로 시작해야 합니다! 한 슬라이드 안에서 진행자와 파트너가 4~6번 이상 자연스럽게 질문·공감·실무 설명을 주고받으며 진짜 사람끼리 대화하는 느낌을 살리십시오."
         if dialogue_mode else
-        f"1인 남성 전문 위생교육 강사(식품안전팀 곽정혁)가 현장에서 친근하게 풀어서 이야기하는 구어체 형식을 유지하되, `slide_idx: 0`번(첫 번째 슬라이드)의 첫 문장은 반드시 `{MANDATORY_OPENING_LINE}` 로 시작하십시오."
+        f"1인 남성 전문 강사(식품안전팀 곽정혁)가 현장에서 친근하게 풀어서 이야기하는 구어체 형식을 유지하되, `slide_idx: 0`번(첫 번째 슬라이드)의 첫 문장은 반드시 `{MANDATORY_OPENING_LINE}` 로 시작하십시오."
     )
 
     def _expand_batch(batch_items):
@@ -1950,7 +3042,7 @@ def expand_scripts_for_target_duration(slides_data, topic, edu_year_num, edu_mon
                 f"--- [슬라이드 인덱스: {s_idx}] ---\n"
                 f"- 레이아웃: {s_obj.get('layout', '')}\n"
                 f"- 제목: {s_obj.get('title', '')}\n"
-                f"- 본문/요약: {s_obj.get('content', '')} / {s_obj.get('bottom_summary', '')}\n"
+                f"- 본문/하단주석: {s_obj.get('content', '')} / {s_obj.get('bottom_summary', '')}\n"
                 f"- 카드 데이터: {cards_txt}\n"
                 f"- 표 데이터: {tbl_txt}\n"
                 f"- 기존 대본 초안: {s_obj.get('script', '')}\n"
@@ -1959,17 +3051,20 @@ def expand_scripts_for_target_duration(slides_data, topic, edu_year_num, edu_mon
 
         joined_batch = "\n\n".join(batch_desc)
         prompt = f"""
-        당신은 연세유업 아산공장 식품안전팀의 위생교육 방송 작가입니다.
-        이번 '{edu_ym_full} 정기 위생교육 ({topic})' 영상이 법정 교육 시간 기준인 총 {target_minutes}분 분량을 정상 말속도로 자연스럽게 채울 수 있도록, 아래 슬라이드들의 대본("script")을 심층 확장하십시오.
+        당신은 연세유업 아산공장 식품안전팀의 교육 방송 작가입니다.
+        이번 '{edu_ym_full} {edu_type_label} ({topic})' 영상이 법정 교육 시간 기준인 총 {target_minutes}분 분량을 정상 말속도로 자연스럽게 채울 수 있도록, 아래 슬라이드들의 대본("script")을 심층 확장하십시오.
 
         [절대 준수 규칙]:
-1. 팩트 엄수 및 연도 정확성 (추정·창작 금지): 슬라이드 카드·표·기존 대본 및 참고 원문에 명시된 기준과 수치만 사용하십시오. 원문에 없는 과태료, 법조항 번호, 온도 수치를 절대 지어내지 마십시오. 이번 교육 기준 연월은 `{edu_ym_full}`이므로 2024년·2025년 등 과거 연도로 잘못 언급하지 마십시오.
+1. 팩트 및 수치 100% 엄수 (추정·창작 절대 금지):
+   - 슬라이드 카드·표·기존 대본 및 참고 원문에 명시된 기준과 수치만 사용하십시오. 원문에 없는 과태료, 법조항 번호, 임의 온도를 절대 지어내지 마십시오.
+   - 특히 레이아웃이 `'CCP_MATRIX'`인 슬라이드는 표(`table_rows`)에 적힌 **모든 CCP 번호(CCP-1B, CCP-2P 등), 공정명, 위해요소, 한계기준 수치(온도·시간·유량·메쉬·Fe/SUS mm·농도·전류값·분사량), 설비 코드(HWS-3007, P-4004 등), 모니터링 주기, 그리고 이탈 시 개선조치 단계(①, ②, ③...)**를 단 하나도 빠뜨리거나 숫자를 바꾸지 말고 현장 담당자가 귀로 듣고 완벽히 숙지할 수 있도록 친절하고 명확하게 풀어서 설명하십시오.
+   - 이번 교육 기준 시기는 `{edu_ym_full}`이므로 2024년·2025년 등 과거 연도로 잘못 언급하지 마십시오.
 2. 고정 슬라이드 보존:
-  - `slide_idx: 0`이 포함되어 있다면 대본 맨 첫 문장을 반드시 '{'진행자: ' if dialogue_mode else ''}{MANDATORY_OPENING_LINE}' 로 시작하십시오.
-  - 'INTRO_1TOP_3BOT'(당부말씀)는 생산본부장, 유제품생산부문장, 상온제품생산부문장, 품질안전부문장 4분의 핵심 당부 말씀을 모두 빠짐없이 소개하고 현장 실천 다짐을 나누십시오.
-  - 'OUTRO_EVENT'(이벤트 안내)는 기존 대본의 당첨 순번 숫자와 경품 금액 문구를 100% 동일하게 유지하면서 이번 달 핵심 요약 인사를 덧붙이십시오.
+   - `slide_idx: 0`이 포함되어 있다면 대본 맨 첫 문장을 반드시 '{'진행자: ' if dialogue_mode else ''}{MANDATORY_OPENING_LINE}' 로 시작하십시오.
+   - 'INTRO_1TOP_3BOT'(당부말씀)는 생산본부장, 유제품생산부문장, 상온제품생산부문장, 품질안전부문장 4분의 핵심 당부 말씀을 모두 빠짐없이 소개하십시오.
+   - 'OUTRO_EVENT'(이벤트 안내)는 기존 대본의 당첨 순번 숫자와 경품 금액 문구를 100% 동일하게 유지하십시오.
 3. 화법 및 구성: {mode_guide}
-           같은 문장을 반복하지 말고 ① 이 기준이 왜 식품 안전에 중요한지 배경 설명 → ② 작업 전·중·후 현장에서 눈으로 확인하는 구체적 실천 요령 → ③ 놓치기 쉬운 실수 예방 팁 순서로 풀어내어 각 슬라이드의 [필수 목표 순수 대사 글자 수]를 반드시 달성하십시오.
+   단순 문장 반복 없이 왜 이 기준이 중요한지, 작업 현장에서 어떻게 확인하고 이탈 시 누구에게 보고하며 어떻게 조치해야 하는지를 매끄럽게 풀어서 각 슬라이드의 [필수 목표 순수 대사 글자 수]를 반드시 달성하십시오.
 
         [참고 원문 발췌]:
         {source_excerpt}
@@ -1983,7 +3078,7 @@ def expand_scripts_for_target_duration(slides_data, topic, edu_year_num, edu_mon
           ...
         ]
         """
-        cfg = types.GenerateContentConfig(temperature=0.25, max_output_tokens=65536)
+        cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=65536)
         for attempt in range(2):
             try:
                 resp = client.models.generate_content(model=PLANNING_MODEL, contents=prompt, config=cfg)
@@ -2018,7 +3113,7 @@ def expand_scripts_for_target_duration(slides_data, topic, edu_year_num, edu_mon
     return slides_data
 
 # ==========================================
-# [12] 메인 애플리케이션 UI
+# [12] 메인 애플리케이션 UI (좌측 사이드바: 월간 위생교육 ↔ 분기 HACCP 교육 모드 전환)
 # ==========================================
 def main():
     st.markdown(custom_theme_css, unsafe_allow_html=True)
@@ -2026,22 +3121,44 @@ def main():
     for key in [
         "slides_data", "pre_calc_log", "final_video_bytes", "final_pptx_bytes",
         "custom_font_paths", "leader_photos", "intro_full_slide_bytes",
-        "intro_extracted_raw_text", "last_intro_file_sig"
+        "intro_extracted_raw_text", "last_intro_file_sig",
+        "ccp_master_df", "last_ccp_excel_sig", "active_edu_meta"
     ]:
         if key not in st.session_state:
             if key == "custom_font_paths":
                 st.session_state[key] = {}
             elif key == "leader_photos":
                 st.session_state[key] = load_default_leader_photos_from_repo()
+            elif key == "ccp_master_df":
+                st.session_state[key] = get_default_ccp_master_df()
+            elif key == "active_edu_meta":
+                today_init = datetime.date.today()
+                st.session_state[key] = {
+                    "year": int(today_init.year),
+                    "month": int(today_init.month),
+                    "period_str": f"{today_init.year}년 {today_init.month}월",
+                    "ym_footer": f"{today_init.year}년 {today_init.month:02d}월",
+                    "file_tag": f"{today_init.year}년_{today_init.month}월_위생교육",
+                    "topic": "작업장 이물혼입 예방 및 영업장 위생관리"
+                }
             else:
                 st.session_state[key] = None
 
-    st.markdown("<h1>🎬 연세유업 AI 위생교육 스튜디오 <span style='font-size:0.45em; color:#64748b;'>(연도·월 일치 · 남성 진행 고정 · 잘림 0% Auto-Fit)</span></h1>", unsafe_allow_html=True)
-    st.markdown(f"유료 Gemini API 단일 연결로 **`{MANDATORY_OPENING_LINE}` 남성 오프닝 고정**, **문장 잘림 없는 Auto-Fit 슬라이드**, **10~15분 법정 교육 시간 맞춤 대본**을 원클릭으로 제작합니다.")
-    st.markdown("<hr>", unsafe_allow_html=True)
-
     # --- 좌측 사이드바 ---
     with st.sidebar:
+        st.header("🧭 교육 과정 모드 선택")
+        course_mode = st.radio(
+            "제작할 교육 과정을 선택하세요:",
+            [
+                "🧼 월간 정기 위생교육",
+                "🛡️ 분기별 HACCP·CCP 정기교육"
+            ],
+            index=0,
+            help="월간 위생교육(당부말씀·본론·이벤트)과 분기별 HACCP 교육(PART 1 가변 이론 + PART 2 팀별 CCP 마스터 엑셀 연동)을 전환합니다."
+        )
+        is_haccp_mode = ("HACCP" in course_mode)
+
+        st.markdown("---")
         st.header("🧠 유료 AI 엔진 직결 상태")
         key_type_label = "Gemini Paid API (학습 차단 적용)"
         st.info(f"• **연결 방식:** `{key_type_label}`\n• **기획·심층대본:** `{PLANNING_MODEL}`\n• **3D 맞춤 도면:** `{VISUAL_OMNI_MODEL}`")
@@ -2122,11 +3239,12 @@ def main():
         if st.button("🔊 선택한 남성 진행 / 2인 대화 오프닝 미리듣기", use_container_width=True):
             with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp_aud:
                 sample_path = tmp_aud.name
+            edu_sample_word = "분기별 정기 HACCP 및 CCP 모니터링 교육" if is_haccp_mode else "월간 정기 위생교육"
             sample_txt = (
-                f"진행자: {MANDATORY_OPENING_LINE} 오늘 정기 위생교육도 현장에서 꼭 필요한 핵심만 귀에 쏙쏙 들어오게 함께 살펴보겠습니다.\n"
-                "파트너: 네, 안녕하세요! 작업 현장에서 바로 실천할 수 있는 위생 수칙들을 알기 쉽게 짚어드리겠습니다!"
+                f"진행자: {MANDATORY_OPENING_LINE} 오늘 {edu_sample_word}도 현장에서 꼭 필요한 핵심만 귀에 쏙쏙 들어오게 함께 살펴보겠습니다.\n"
+                "파트너: 네, 안녕하세요! 작업 현장에서 바로 실천할 수 있는 핵심 기준들을 알기 쉽게 짚어드리겠습니다!"
                 if gemini_dialogue else
-                f"{MANDATORY_OPENING_LINE} 연세유업 아산공장 임직원 여러분, 이번 달 정기 위생교육을 활기차게 시작해 보겠습니다."
+                f"{MANDATORY_OPENING_LINE} 연세유업 아산공장 임직원 여러분, 이번 {edu_sample_word}을 활기차게 시작해 보겠습니다."
             )
             with st.spinner("실제 성우 오디오 샘플을 합성하고 있습니다..."):
                 _, tts_meta = create_natural_tts_audio(sample_txt, sample_path, tts_config, return_meta=True)
@@ -2176,358 +3294,262 @@ def main():
             "custom_paths": st.session_state["custom_font_paths"]
         }
 
+    # --- 상단 헤더 배너 ---
+    if is_haccp_mode:
+        st.markdown("<h1>🛡️ 연세유업 AI 분기 HACCP·CCP 교육 스튜디오 <span style='font-size:0.45em; color:#0369a1;'>(PART 1 가변 이론 · PART 2 마스터 엑셀 직결)</span></h1>", unsafe_allow_html=True)
+        st.markdown(f"**PART 1 분기별 맞춤 HACCP 이론(선택형 최신 웹 검색 격리 지원)**과 **PART 2 팀·품목별 CCP 모니터링 6열 마스터 표(엑셀 100% 무결점 연동)**를 결합해 10~15분 교육 영상을 완성합니다.")
+    else:
+        st.markdown("<h1>🧼 연세유업 AI 월간 위생교육 스튜디오 <span style='font-size:0.45em; color:#64748b;'>(연도·월 일치 · 남성 진행 고정 · 잘림 0% Auto-Fit)</span></h1>", unsafe_allow_html=True)
+        st.markdown(f"유료 Gemini API 단일 연결로 **`{MANDATORY_OPENING_LINE}` 남성 오프닝 고정**, **문장 잘림 없는 Auto-Fit 슬라이드**, **10~15분 법정 교육 시간 맞춤 대본**을 원클릭으로 제작합니다.")
+    st.markdown("<hr>", unsafe_allow_html=True)
+
+    tab1_title = (
+        "1. 분기 HACCP 설정 (PART 1 이론 & PART 2 팀별 CCP 엑셀 관리)"
+        if is_haccp_mode else
+        "1. 교육 연도·월·목표 시간(10~15분) & 당부말씀 설정"
+    )
     tab1, tab2, tab3 = st.tabs([
-        "1. 교육 연도·월·목표 시간(10~15분) & 당부말씀 설정",
-        "2. 고해상도 슬라이드 미리보기 & 대화 대본·도면 편집",
+        tab1_title,
+        "2. 고해상도 슬라이드 미리보기 & 대화 대본·표·도면 편집",
         "3. 고해상도 이미지 PPTX & NotebookLM 성우 MP4 렌더링"
     ])
 
     # ==========================================
-    # 탭 1: 입력 및 기획 생성 (교육 기준 연도 입력 추가)
+    # 탭 1: 좌측 사이드바 모드에 따라 전용 단계로 자동 전환
     # ==========================================
     with tab1:
         today_dt = datetime.date.today()
-        col_m0, col_m1, col_m2, col_m3 = st.columns([0.9, 0.8, 2.0, 1.3])
-        with col_m0:
-            edu_year_num = st.number_input("교육 기준 연도:", min_value=2024, max_value=2035, value=int(today_dt.year), step=1)
-        with col_m1:
-            edu_month_num = st.number_input("교육 기준 월:", min_value=1, max_value=12, value=int(today_dt.month), step=1)
-            edu_month_str = f"{edu_month_num}월"
-            edu_ym_full_str = f"{edu_year_num}년 {edu_month_str}"
-        with col_m2:
-            topic = st.text_input("이번 달 위생교육 핵심 주제:", value="작업장 이물혼입 예방 및 영업장 위생관리")
-        with col_m3:
-            target_video_mins = st.slider(
-                "⏱️ 목표 교육 영상 시간 (분):",
-                min_value=4,
-                max_value=18,
-                value=12,
-                step=1,
-                help="말속도를 늦추지 않고 대본 분량을 심층 확장하여 연간 2시간(월 10~15분) 기준을 충족합니다."
-            )
 
-        st.markdown("### 🎥 Step 1. 참고할 원본 교육 영상(MP4) 또는 교육 자료 업로드")
-        workflow_mode = st.radio(
-            "본론 슬라이드 생성 방식:",
-            [
-                "표준 모드: 참고 교육 영상(MP4)·문서(PPTX/PDF) 분석 ➡️ 3D 맞춤 도면 & 10~15분 대화형/강의형 대본 자동 제작",
-                "PDF 직행 모드: 이미 완성된 슬라이드 PDF 업로드 ➡️ 원본 디자인 유지 + 당부말씀·이벤트 결합 및 목표 시간 맞춤 더빙"
-            ],
-            index=0
-        )
-
-        uploaded_sources = []
-        extra_source_text = ""
-        existing_pdf_file = None
-        body_slide_count = 12
-
-        if "표준 모드" in workflow_mode:
-            col_s1, col_s2 = st.columns([1.2, 1])
-            with col_s1:
-                uploaded_sources = st.file_uploader(
-                    "참고할 원본 교육 영상(MP4) 또는 문서(PDF, PPTX) 업로드 (복수 선택 가능):",
-                    type=["mp4", "pdf", "pptx"],
-                    accept_multiple_files=True
-                )
-                body_slide_count = st.slider(
-                    "본론 슬라이드 생성 장수 (10~15분 영상은 11~15장 권장 / 당부말씀·표지·목차·이벤트 제외):",
+        # ---------------------------------------------------------
+        # [모드 A] 🧼 월간 정기 위생교육 (기존 완성 워크플로우 100% 보존)
+        # ---------------------------------------------------------
+        if not is_haccp_mode:
+            col_m0, col_m1, col_m2, col_m3 = st.columns([0.9, 0.8, 2.0, 1.3])
+            with col_m0:
+                edu_year_num = st.number_input("교육 기준 연도:", min_value=2024, max_value=2035, value=int(today_dt.year), step=1, key="hyg_year")
+            with col_m1:
+                edu_month_num = st.number_input("교육 기준 월:", min_value=1, max_value=12, value=int(today_dt.month), step=1, key="hyg_month")
+                edu_month_str = f"{edu_month_num}월"
+                edu_ym_full_str = f"{edu_year_num}년 {edu_month_str}"
+            with col_m2:
+                topic = st.text_input("이번 달 위생교육 핵심 주제:", value="작업장 이물혼입 예방 및 영업장 위생관리", key="hyg_topic")
+            with col_m3:
+                target_video_mins = st.slider(
+                    "⏱️ 목표 교육 영상 시간 (분):",
                     min_value=4,
                     max_value=18,
-                    value=12
+                    value=12,
+                    step=1,
+                    key="hyg_mins",
+                    help="말속도를 늦추지 않고 대본 분량을 심층 확장하여 연간 2시간(월 10~15분) 기준을 충족합니다."
                 )
-            with col_s2:
-                extra_source_text = st.text_area(
-                    "추가 반영할 사내 수칙 / 한계기준 수치 (선택):",
-                    height=135,
-                    placeholder="예: 검사구역 조도 540 Lux 이상, 금속 이물 2mm 이상 검출 불가, 자석봉 오전/오후 1회 이상 세척 등"
-                )
-        else:
-            existing_pdf_file = st.file_uploader("완성된 교육 자료 PDF 파일 업로드:", type=["pdf"])
 
-        st.markdown("---")
-
-        # --- Step 2: 당부 말씀 ---
-        st.markdown("### 👔 Step 2. 오프닝: 월간 위생교육 전 당부말씀 (Auto-Fit 글씨 자동 조절 & PDF 원본 그대로 사용 지원)")
-        intro_mode = st.radio(
-            "당부 말씀 적용 방식:",
-            [
-                "PPTX 업로드 또는 텍스트 입력 (부문장님 얼굴 사진 깃허브 고정 + 글자 잘림 없는 Auto-Fit 표준 레이아웃)",
-                "당부 말씀 슬라이드 완성본 이미지/PDF 통째로 올리기 (원본 슬라이드 그림 100% 그대로 표시 + PDF 텍스트 자동 대본 연동)",
-                "당부 말씀 슬라이드 생략"
-            ]
-        )
-
-        intro_custom_text = ""
-        ldr_prod = ldr_dairy = ldr_ambient = ldr_qc = ""
-
-        if "PPTX 업로드" in intro_mode:
-            st.session_state["intro_full_slide_bytes"] = None
-            if not st.session_state.get("leader_photos"):
-                st.session_state["leader_photos"] = load_default_leader_photos_from_repo()
-
-            leader_pptx = st.file_uploader("📄 '위생교육 전 말씀.pptx' 업로드 (4분 말씀 텍스트만 자동 추출 / 길어도 글씨 크기 자동 맞춤):", type=["pptx"], key="ldr_pptx")
-            parsed_leaders = {}
-            if leader_pptx:
-                parsed_leaders = parse_leader_pptx_text_only(leader_pptx)
-                st.success("PPTX에서 4분의 당부 말씀 텍스트를 추출했습니다! (말씀이 길어도 카드 크기에 맞춰 글씨가 자동 축소됩니다)")
-
-            default_prod = parsed_leaders.get("생산본부") or "일교차가 커지면서 외부 해충이나 이물질이 따뜻한 실내 작업장으로 유입되기 쉬워 각별한 주의가 필요한 시기입니다. 우리 연세유업 아산공장의 흔들림 없는 식품 안전은 결국 현장에 계신 여러분의 빈틈없는 이물 관리와 밀폐 수칙 준수에서 시작됩니다. 현장에 정착된 철저한 HACCP 실행력을 바탕으로 위해요소를 사전에 100% 차단하는 든든한 방어선 역할을 해 주시길 당부 드립니다."
-            default_dairy = parsed_leaders.get("유제품생산부문") or "유제품은 미생물과 주변 환경변화에 매우 민감한 특성을 가지고 있습니다. 공장 천정, 덕트, 배관 표면 등에 결로가 발생하면 곰팡이 증식 조건이 되므로 작업장 환경 청소와 철저한 건조 관리에 많은 관심이 필요합니다. 일일 건강 모니터링도 철저히 실천해 주시기 바랍니다."
-            default_ambient = parsed_leaders.get("상온제품생산부문") or "상온제품의 안전성을 책임지는 핵심은 멸균 온도 관리와 여과망 점검 등 철저한 CCP 모니터링에 있습니다. 각 공정의 한계기준을 명확히 숙지하고 이탈 시 즉각적인 조치가 이루어질 수 있도록 만전을 기해 주십시오. 완벽한 CCP 점검과 작업장 밀폐를 당부드립니다."
-            default_qc = parsed_leaders.get("품질안전부문") or "식품 제조에 있어 '이물 혼입'은 우리가 쌓아온 고객의 신뢰를 한순간에 무너뜨리는 가장 치명적인 사고입니다. 품질과 안전에는 어떠한 타협도 있을 수 없음을 명심하고, 철저한 밀폐와 꼼꼼한 개인위생 등 기본에 충실한 원칙 중심의 현장관리를 실천해 주실 것을 당부드립니다."
-
-            ldr_prod = st.text_area("🔴 [상단 와이드] 생산본부 (생산본부장)", value=default_prod, height=85)
-            col_b1, col_b2, col_b3 = st.columns(3)
-            with col_b1:
-                ldr_dairy = st.text_area("🔵 [하단 좌측] 유제품생산부문 (유제품생산부문장)", value=default_dairy, height=135)
-            with col_b2:
-                ldr_ambient = st.text_area("🔵 [하단 중앙] 상온제품생산부문 (상온제품생산부문장)", value=default_ambient, height=135)
-            with col_b3:
-                ldr_qc = st.text_area("🔵 [하단 우측] 품질안전부문 (품질안전부문장)", value=default_qc, height=135)
-
-            with st.expander("📸 부문장님 프로필 사진 개별 확인 / 수동 교체 (선택)"):
-                p_cols = st.columns(4)
-                for idx_p, (dept_k, label_k) in enumerate([
-                    ("생산본부", "생산본부장 사진"),
-                    ("유제품생산부문", "유제품생산부문장 사진"),
-                    ("상온제품생산부문", "상온제품생산부문장 사진"),
-                    ("품질안전부문", "품질안전부문장 사진")
-                ]):
-                    with p_cols[idx_p]:
-                        up_p = st.file_uploader(label_k, type=["png", "jpg", "jpeg"], key=f"lp_{dept_k}")
-                        if up_p:
-                            st.session_state["leader_photos"][dept_k] = up_p.getvalue()
-                        if st.session_state["leader_photos"].get(dept_k):
-                            st.image(st.session_state["leader_photos"][dept_k], width=90, caption=f"{label_k} 적용됨")
-
-            intro_custom_text = (
-                f"[생산본부장]: {ldr_prod}\n"
-                f"[유제품생산부문장]: {ldr_dairy}\n"
-                f"[상온제품생산부문장]: {ldr_ambient}\n"
-                f"[품질안전부문장]: {ldr_qc}"
+            st.markdown("### 🎥 Step 1. 참고할 원본 교육 영상(MP4) 또는 교육 자료 업로드")
+            workflow_mode = st.radio(
+                "본론 슬라이드 생성 방식:",
+                [
+                    "표준 모드: 참고 교육 영상(MP4)·문서(PPTX/PDF) 분석 ➡️ 3D 맞춤 도면 & 10~15분 대화형/강의형 대본 자동 제작",
+                    "PDF 직행 모드: 이미 완성된 슬라이드 PDF 업로드 ➡️ 원본 디자인 유지 + 당부말씀·이벤트 결합 및 목표 시간 맞춤 더빙"
+                ],
+                index=0,
+                key="hyg_wf"
             )
 
-        elif "통째로 올리기" in intro_mode:
-            col_fs1, col_fs2 = st.columns([1, 1])
-            with col_fs1:
-                intro_slide_file = st.file_uploader("당부 말씀 슬라이드 이미지(PNG/JPG) 또는 1페이지 PDF 업로드:", type=["png", "jpg", "jpeg", "pdf"], key="intro_raw_slide")
-                if intro_slide_file:
-                    ext_i = os.path.splitext(intro_slide_file.name)[1].lower()
-                    file_sig = f"{intro_slide_file.name}_{intro_slide_file.size}"
-                    if ext_i == ".pdf" and PYMUPDF_AVAILABLE:
-                        p_list = extract_pages_from_pdf(intro_slide_file.getvalue())
-                        if p_list:
-                            st.session_state["intro_full_slide_bytes"] = p_list[0]["image_bytes"]
-                            if st.session_state.get("last_intro_file_sig") != file_sig:
-                                st.session_state["intro_extracted_raw_text"] = p_list[0]["text"]
-                                st.session_state["last_intro_file_sig"] = file_sig
-                            st.success("PDF 슬라이드 화면을 100% 원본 그대로 고정했으며, 내부 말씀 텍스트를 우측 대본창에 자동 추출했습니다!")
-                    else:
-                        st.session_state["intro_full_slide_bytes"] = intro_slide_file.getvalue()
-                        st.session_state["last_intro_file_sig"] = file_sig
-                        st.success("업로드하신 당부 말씀 이미지를 100% 원본 그대로 사용합니다.")
-            with col_fs2:
-                default_raw_intro = st.session_state.get("intro_extracted_raw_text") or "생산본부장님 및 유제품, 상온, 품질안전 각 부문장님께서 철저한 이물 관리와 기본 위생 수칙 준수를 당부하셨습니다."
-                intro_custom_text = st.text_area(
-                    "성우가 읽을 당부 말씀 원문 (PDF 업로드 시 자동 채움):",
-                    value=default_raw_intro,
-                    height=145
+            uploaded_sources = []
+            extra_source_text = ""
+            existing_pdf_file = None
+            body_slide_count = 12
+
+            if "표준 모드" in workflow_mode:
+                col_s1, col_s2 = st.columns([1.2, 1])
+                with col_s1:
+                    uploaded_sources = st.file_uploader(
+                        "참고할 원본 교육 영상(MP4) 또는 문서(PDF, PPTX) 업로드 (복수 선택 가능):",
+                        type=["mp4", "pdf", "pptx"],
+                        accept_multiple_files=True,
+                        key="hyg_up_src"
+                    )
+                    body_slide_count = st.slider(
+                        "본론 슬라이드 생성 장수 (10~15분 영상은 11~15장 권장 / 당부말씀·표지·목차·이벤트 제외):",
+                        min_value=4,
+                        max_value=18,
+                        value=12,
+                        key="hyg_body_cnt"
+                    )
+                with col_s2:
+                    extra_source_text = st.text_area(
+                        "추가 반영할 사내 수칙 / 한계기준 수치 (선택):",
+                        height=135,
+                        placeholder="예: 검사구역 조도 540 Lux 이상, 금속 이물 2mm 이상 검출 불가, 자석봉 오전/오후 1회 이상 세척 등",
+                        key="hyg_extra_txt"
+                    )
+            else:
+                existing_pdf_file = st.file_uploader("완성된 교육 자료 PDF 파일 업로드:", type=["pdf"], key="hyg_pdf_only")
+
+            st.markdown("---")
+
+            st.markdown("### 👔 Step 2. 오프닝: 월간 위생교육 전 당부말씀 (Auto-Fit 글씨 자동 조절 & PDF 원본 그대로 사용 지원)")
+            intro_mode = st.radio(
+                "당부 말씀 적용 방식:",
+                [
+                    "PPTX 업로드 또는 텍스트 입력 (부문장님 얼굴 사진 깃허브 고정 + 글자 잘림 없는 Auto-Fit 표준 레이아웃)",
+                    "당부 말씀 슬라이드 완성본 이미지/PDF 통째로 올리기 (원본 슬라이드 그림 100% 그대로 표시 + PDF 텍스트 자동 대본 연동)",
+                    "당부 말씀 슬라이드 생략"
+                ],
+                key="hyg_intro_mode"
+            )
+
+            intro_custom_text = ""
+            ldr_prod = ldr_dairy = ldr_ambient = ldr_qc = ""
+
+            if "PPTX 업로드" in intro_mode:
+                st.session_state["intro_full_slide_bytes"] = None
+                if not st.session_state.get("leader_photos"):
+                    st.session_state["leader_photos"] = load_default_leader_photos_from_repo()
+
+                leader_pptx = st.file_uploader("📄 '위생교육 전 말씀.pptx' 업로드 (4분 말씀 텍스트만 자동 추출 / 길어도 글씨 크기 자동 맞춤):", type=["pptx"], key="ldr_pptx")
+                parsed_leaders = {}
+                if leader_pptx:
+                    parsed_leaders = parse_leader_pptx_text_only(leader_pptx)
+                    st.success("PPTX에서 4분의 당부 말씀 텍스트를 추출했습니다! (말씀이 길어도 카드 크기에 맞춰 글씨가 자동 축소됩니다)")
+
+                default_prod = parsed_leaders.get("생산본부") or "일교차가 커지면서 외부 해충이나 이물질이 따뜻한 실내 작업장으로 유입되기 쉬워 각별한 주의가 필요한 시기입니다. 우리 연세유업 아산공장의 흔들림 없는 식품 안전은 결국 현장에 계신 여러분의 빈틈없는 이물 관리와 밀폐 수칙 준수에서 시작됩니다. 현장에 정착된 철저한 HACCP 실행력을 바탕으로 위해요소를 사전에 100% 차단하는 든든한 방어선 역할을 해 주시길 당부 드립니다."
+                default_dairy = parsed_leaders.get("유제품생산부문") or "유제품은 미생물과 주변 환경변화에 매우 민감한 특성을 가지고 있습니다. 공장 천정, 덕트, 배관 표면 등에 결로가 발생하면 곰팡이 증식 조건이 되므로 작업장 환경 청소와 철저한 건조 관리에 많은 관심이 필요합니다. 일일 건강 모니터링도 철저히 실천해 주시기 바랍니다."
+                default_ambient = parsed_leaders.get("상온제품생산부문") or "상온제품의 안전성을 책임지는 핵심은 멸균 온도 관리와 여과망 점검 등 철저한 CCP 모니터링에 있습니다. 각 공정의 한계기준을 명확히 숙지하고 이탈 시 즉각적인 조치가 이루어질 수 있도록 만전을 기해 주십시오. 완벽한 CCP 점검과 작업장 밀폐를 당부드립니다."
+                default_qc = parsed_leaders.get("품질안전부문") or "식품 제조에 있어 '이물 혼입'은 우리가 쌓아온 고객의 신뢰를 한순간에 무너뜨리는 가장 치명적인 사고입니다. 품질과 안전에는 어떠한 타협도 있을 수 없음을 명심하고, 철저한 밀폐와 꼼꼼한 개인위생 등 기본에 충실한 원칙 중심의 현장관리를 실천해 주실 것을 당부드립니다."
+
+                ldr_prod = st.text_area("🔴 [상단 와이드] 생산본부 (생산본부장)", value=default_prod, height=85)
+                col_b1, col_b2, col_b3 = st.columns(3)
+                with col_b1:
+                    ldr_dairy = st.text_area("🔵 [하단 좌측] 유제품생산부문 (유제품생산부문장)", value=default_dairy, height=135)
+                with col_b2:
+                    ldr_ambient = st.text_area("🔵 [하단 중앙] 상온제품생산부문 (상온제품생산부문장)", value=default_ambient, height=135)
+                with col_b3:
+                    ldr_qc = st.text_area("🔵 [하단 우측] 품질안전부문 (품질안전부문장)", value=default_qc, height=135)
+
+                with st.expander("📸 부문장님 프로필 사진 개별 확인 / 수동 교체 (선택)"):
+                    p_cols = st.columns(4)
+                    for idx_p, (dept_k, label_k) in enumerate([
+                        ("생산본부", "생산본부장 사진"),
+                        ("유제품생산부문", "유제품생산부문장 사진"),
+                        ("상온제품생산부문", "상온제품생산부문장 사진"),
+                        ("품질안전부문", "품질안전부문장 사진")
+                    ]):
+                        with p_cols[idx_p]:
+                            up_p = st.file_uploader(label_k, type=["png", "jpg", "jpeg"], key=f"lp_{dept_k}")
+                            if up_p:
+                                st.session_state["leader_photos"][dept_k] = up_p.getvalue()
+                            if st.session_state["leader_photos"].get(dept_k):
+                                st.image(st.session_state["leader_photos"][dept_k], width=90, caption=f"{label_k} 적용됨")
+
+                intro_custom_text = (
+                    f"[생산본부장]: {ldr_prod}\n"
+                    f"[유제품생산부문장]: {ldr_dairy}\n"
+                    f"[상온제품생산부문장]: {ldr_ambient}\n"
+                    f"[품질안전부문장]: {ldr_qc}"
                 )
 
-        st.markdown("---")
-
-        # --- Step 3: 고정 양식 이벤트 안내 ---
-        st.markdown(f"### 🎁 Step 3. 클로징: {edu_ym_full_str} 위생교육 이벤트 안내 (월별 순번 자동 계산 고정 양식)")
-        include_outro = st.checkbox("마지막 슬라이드에 고정 양식 이벤트 페이지 자동 추가", value=True)
-        if include_outro:
-            default_r1 = int(edu_month_num)
-            default_r2 = int(edu_month_num) + 30
-            default_r3 = int(edu_month_num) + 60
-            col_ev1, col_ev2, col_ev3, col_ev4 = st.columns([1, 1, 1, 1.5])
-            with col_ev1:
-                ev_rank1 = st.number_input("당첨 순번 1", min_value=1, max_value=500, value=default_r1, step=1)
-            with col_ev2:
-                ev_rank2 = st.number_input("당첨 순번 2", min_value=1, max_value=500, value=default_r2, step=1)
-            with col_ev3:
-                ev_rank3 = st.number_input("당첨 순번 3", min_value=1, max_value=500, value=default_r3, step=1)
-            with col_ev4:
-                ev_prize_amount = st.text_input("경품 강조 금액 (붉은색)", value="10,000원")
-
-        st.markdown("<br>", unsafe_allow_html=True)
-
-        mode_btn_label = "NotebookLM 2인 대화형(남성진행)" if gemini_dialogue else "남성 전문강사 구어체"
-        if st.button(f"🚀 {edu_ym_full_str} 기준 · 목표 {target_video_mins}분 [{mode_btn_label}] 대본 & Auto-Fit 3D 슬라이드 생성 시작", type="primary", use_container_width=True):
-            if not GEMINI_API_KEY:
-                st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
-            elif "표준 모드" in workflow_mode:
-                with st.spinner(f"1/2단계: [{PLANNING_MODEL}] {edu_ym_full_str} 슬라이드 기획 및 [{mode_btn_label}] 초안 설계 중..."):
-                    gemini_files = []
-                    combined_text = extra_source_text
-
-                    for f in uploaded_sources:
-                        ext = os.path.splitext(f.name)[1].lower()
-                        if ext == ".pptx":
-                            p_txt, _ = extract_text_and_Media_from_pptx(f)
-                            combined_text += f"\n\n[참고 PPTX ({f.name}) 내용]:\n{p_txt}"
-                        elif ext == ".pdf" and PYMUPDF_AVAILABLE:
-                            pdf_pages = extract_pages_from_pdf(f.getvalue())
-                            pdf_txt = "\n\n".join([f"[페이지 {p['page_num']}]\n{p['text']}" for p in pdf_pages if p.get("text")])
-                            combined_text += f"\n\n[참고 PDF ({f.name}) 내용]:\n{pdf_txt}"
-                        elif ext == ".mp4":
-                            with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
-                                tmp.write(f.getbuffer())
-                                tmp_path = tmp.name
-                            try:
-                                gemini_files.append(build_inline_video_part(tmp_path))
-                            finally:
-                                if os.path.exists(tmp_path):
-                                    os.remove(tmp_path)
+            elif "통째로 올리기" in intro_mode:
+                col_fs1, col_fs2 = st.columns([1, 1])
+                with col_fs1:
+                    intro_slide_file = st.file_uploader("당부 말씀 슬라이드 이미지(PNG/JPG) 또는 1페이지 PDF 업로드:", type=["png", "jpg", "jpeg", "pdf"], key="intro_raw_slide")
+                    if intro_slide_file:
+                        ext_i = os.path.splitext(intro_slide_file.name)[1].lower()
+                        file_sig = f"{intro_slide_file.name}_{intro_slide_file.size}"
+                        if ext_i == ".pdf" and PYMUPDF_AVAILABLE:
+                            p_list = extract_pages_from_pdf(intro_slide_file.getvalue())
+                            if p_list:
+                                st.session_state["intro_full_slide_bytes"] = p_list[0]["image_bytes"]
+                                if st.session_state.get("last_intro_file_sig") != file_sig:
+                                    st.session_state["intro_extracted_raw_text"] = p_list[0]["text"]
+                                    st.session_state["last_intro_file_sig"] = file_sig
+                                st.success("PDF 슬라이드 화면을 100% 원본 그대로 고정했으며, 내부 말씀 텍스트를 우측 대본창에 자동 추출했습니다!")
                         else:
-                            gemini_files.append(types.Part.from_bytes(data=f.getvalue(), mime_type="application/pdf"))
-
-                    intro_cfg = {"mode": intro_mode, "custom_text": intro_custom_text}
-                    slides, pre_log, err = generate_ai_storyboard(
-                        topic, edu_year_num, edu_month_str, body_slide_count, intro_cfg, gemini_files, combined_text, dialogue_mode=gemini_dialogue
+                            st.session_state["intro_full_slide_bytes"] = intro_slide_file.getvalue()
+                            st.session_state["last_intro_file_sig"] = file_sig
+                            st.success("업로드하신 당부 말씀 이미지를 100% 원본 그대로 사용합니다.")
+                with col_fs2:
+                    default_raw_intro = st.session_state.get("intro_extracted_raw_text") or "생산본부장님 및 유제품, 상온, 품질안전 각 부문장님께서 철저한 이물 관리와 기본 위생 수칙 준수를 당부하셨습니다."
+                    intro_custom_text = st.text_area(
+                        "성우가 읽을 당부 말씀 원문 (PDF 업로드 시 자동 채움):",
+                        value=default_raw_intro,
+                        height=145
                     )
 
-                if err:
-                    st.error(err)
-                else:
-                    slides = [s for s in slides if s.get("layout") != "OUTRO_EVENT"]
+            st.markdown("---")
 
-                    if slides and intro_mode != "당부 말씀 슬라이드 생략" and slides[0].get("layout") in ("INTRO_1TOP_3BOT", "INTRO_4GRID"):
-                        slides[0]["layout"] = "INTRO_1TOP_3BOT"
-                        if st.session_state.get("intro_full_slide_bytes") and "통째로" in intro_mode:
-                            slides[0]["custom_image_bytes"] = st.session_state["intro_full_slide_bytes"]
-                        elif "PPTX 업로드" in intro_mode:
-                            slides[0]["cards"] = [
-                                {"header": "생산본부", "sub": "생산본부장", "body": ldr_prod},
-                                {"header": "유제품생산부문", "sub": "유제품생산부문장", "body": ldr_dairy},
-                                {"header": "상온제품생산부문", "sub": "상온제품생산부문장", "body": ldr_ambient},
-                                {"header": "품질안전부문", "sub": "품질안전부문장", "body": ldr_qc}
-                            ]
+            st.markdown(f"### 🎁 Step 3. 클로징: {edu_ym_full_str} 위생교육 이벤트 안내 (월별 순번 자동 계산 고정 양식)")
+            include_outro = st.checkbox("마지막 슬라이드에 고정 양식 이벤트 페이지 자동 추가", value=True, key="hyg_outro_chk")
+            if include_outro:
+                default_r1 = int(edu_month_num)
+                default_r2 = int(edu_month_num) + 30
+                default_r3 = int(edu_month_num) + 60
+                col_ev1, col_ev2, col_ev3, col_ev4 = st.columns([1, 1, 1, 1.5])
+                with col_ev1:
+                    ev_rank1 = st.number_input("당첨 순번 1", min_value=1, max_value=500, value=default_r1, step=1)
+                with col_ev2:
+                    ev_rank2 = st.number_input("당첨 순번 2", min_value=1, max_value=500, value=default_r2, step=1)
+                with col_ev3:
+                    ev_rank3 = st.number_input("당첨 순번 3", min_value=1, max_value=500, value=default_r3, step=1)
+                with col_ev4:
+                    ev_prize_amount = st.text_input("경품 강조 금액 (붉은색)", value="10,000원")
 
-                    if include_outro:
-                        slides.append(
-                            build_fixed_event_slide(
-                                edu_month_num,
-                                ev_rank1,
-                                ev_rank2,
-                                ev_rank3,
-                                ev_prize_amount,
-                                dialogue_mode=gemini_dialogue,
-                                year_int=edu_year_num
-                            )
-                        )
+            st.markdown("<br>", unsafe_allow_html=True)
 
-                    with st.spinner(f"2/2단계: 약 {target_video_mins}분 분량 [{mode_btn_label}] 대본 심층 확장 및 [{VISUAL_OMNI_MODEL}] 3D 도면 생성 중..."):
-                        slides = expand_scripts_for_target_duration(
-                            slides,
-                            topic=topic,
-                            edu_year_num=edu_year_num,
-                            edu_month_str=edu_month_str,
-                            target_minutes=target_video_mins,
-                            voice_speed=voice_speed,
-                            extra_source_text=f"{intro_custom_text}\n\n{combined_text}",
-                            dialogue_mode=gemini_dialogue
-                        )
-                        slides = enforce_opening_greeting(slides, dialogue_mode=gemini_dialogue)
-                        slides = enforce_edu_year_consistency(slides, edu_year_num, edu_month_num)
+            mode_btn_label = "NotebookLM 2인 대화형(남성진행)" if gemini_dialogue else "남성 전문강사 구어체"
+            if st.button(f"🚀 {edu_ym_full_str} 위생교육 · 목표 {target_video_mins}분 [{mode_btn_label}] 대본 & Auto-Fit 슬라이드 생성 시작", type="primary", use_container_width=True):
+                if not GEMINI_API_KEY:
+                    st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
+                elif "표준 모드" in workflow_mode:
+                    with st.spinner(f"1/2단계: [{PLANNING_MODEL}] {edu_ym_full_str} 슬라이드 기획 및 [{mode_btn_label}] 초안 설계 중..."):
+                        gemini_files = []
+                        combined_text = extra_source_text
 
-                        local_custom_fonts = dict(st.session_state.get("custom_font_paths", {}))
-
-                        def _fill_visual(idx_s, s_obj):
-                            if s_obj.get("layout") in ("SPLIT_VISUAL", "COVER") and not s_obj.get("visual_bytes"):
-                                s_obj["visual_bytes"] = generate_ai_illustration(
-                                    s_obj,
-                                    topic,
-                                    theme_mode,
-                                    openai_key=openai_key_input,
-                                    gemini_key=GEMINI_API_KEY,
-                                    custom_font_paths=local_custom_fonts
-                                )
-                            return idx_s, s_obj
-
-                        with ThreadPoolExecutor(max_workers=3) as vis_exec:
-                            vis_futures = [vis_exec.submit(_fill_visual, i, s) for i, s in enumerate(slides)]
-                            for vf in as_completed(vis_futures):
-                                r_i, r_s = vf.result()
-                                slides[r_i] = r_s
-
-                    pure_chars = sum(len(re.sub(r'(진행자|파트너)\s*:\s*', '', str(s.get("script", ""))).strip()) for s in slides)
-                    est_min_done = (pure_chars / (420.0 * voice_speed)) + (len(slides) * 0.6 / 60.0)
-                    st.session_state["slides_data"] = slides
-                    st.session_state["pre_calc_log"] = pre_log
-                    st.session_state["final_video_bytes"] = None
-                    st.session_state["final_pptx_bytes"] = None
-                    st.success(f"총 {len(slides)}장 생성 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭]에서 확인하세요.")
-            else:
-                if not existing_pdf_file:
-                    st.warning("PDF 파일을 먼저 업로드해주세요.")
-                elif not PYMUPDF_AVAILABLE:
-                    st.error("requirements.txt에 PyMuPDF를 추가해주세요.")
-                else:
-                    with st.spinner(f"PDF 고해상도 추출 및 {edu_ym_full_str} 기준 목표 {target_video_mins}분 [{mode_btn_label}] 대본 생성 중..."):
-                        has_intro_flag = (intro_mode != "당부 말씀 슬라이드 생략")
-                        pages_info = extract_pages_from_pdf(existing_pdf_file.getvalue())
-                        scripts_list = generate_scripts_for_existing_pdf(
-                            pages_info,
-                            edu_year_num,
-                            edu_month_str,
-                            topic,
-                            dialogue_mode=gemini_dialogue,
-                            has_intro_before=has_intro_flag
-                        )
-                        built_slides = []
-
-                        if has_intro_flag:
-                            if "통째로" in intro_mode:
-                                intro_sc = (
-                                    f"진행자: {MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육 시작에 앞서 생산본부장님과 각 부문장님들의 당부 말씀을 함께 살펴보겠습니다. {intro_custom_text}\n"
-                                    f"파트너: 네, 현장에서 꼭 마음에 새기고 실천해야 할 핵심 당부 말씀이네요! 그럼 본격적인 교육을 시작해 볼까요?"
-                                    if gemini_dialogue else
-                                    f"{MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육을 시작하기에 앞서, 생산본부장님과 각 부문장님들의 당부 말씀을 먼저 전해드립니다. {intro_custom_text}"
-                                )
+                        for f in uploaded_sources:
+                            ext = os.path.splitext(f.name)[1].lower()
+                            if ext == ".pptx":
+                                p_txt, _ = extract_text_and_Media_from_pptx(f)
+                                combined_text += f"\n\n[참고 PPTX ({f.name}) 내용]:\n{p_txt}"
+                            elif ext == ".pdf" and PYMUPDF_AVAILABLE:
+                                pdf_pages = extract_pages_from_pdf(f.getvalue())
+                                pdf_txt = "\n\n".join([f"[페이지 {p['page_num']}]\n{p['text']}" for p in pdf_pages if p.get("text")])
+                                combined_text += f"\n\n[참고 PDF ({f.name}) 내용]:\n{pdf_txt}"
+                            elif ext == ".mp4":
+                                with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
+                                    tmp.write(f.getbuffer())
+                                    tmp_path = tmp.name
+                                try:
+                                    gemini_files.append(build_inline_video_part(tmp_path))
+                                finally:
+                                    if os.path.exists(tmp_path):
+                                        os.remove(tmp_path)
                             else:
-                                intro_sc = (
-                                    f"진행자: {MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육 시작에 앞서 생산본부장님과 각 부문장님들의 당부 말씀을 함께 짚어보겠습니다. 먼저 생산본부장님께서는 {ldr_prod}\n"
-                                    f"파트너: 네, 이어서 유제품생산부문장님께서는 {ldr_dairy} 그리고 상온제품생산부문장님께서는 {ldr_ambient}\n"
-                                    f"진행자: 끝으로 품질안전부문장님께서는 {ldr_qc} 라고 강조해 주셨습니다. 현장에서 꼭 함께 실천해 주시길 바랍니다!"
-                                    if gemini_dialogue else
-                                    f"{MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육을 시작하기에 앞서, 생산본부장님과 각 부문장님들의 당부 말씀을 먼저 전해드립니다. {ldr_prod} 이어서 유제품생산부문장님께서는 {ldr_dairy} 상온제품생산부문장님께서는 {ldr_ambient} 끝으로 품질안전부문장님께서는 {ldr_qc}"
-                                )
+                                gemini_files.append(types.Part.from_bytes(data=f.getvalue(), mime_type="application/pdf"))
 
-                            intro_slide_obj = {
-                                "layout": "INTRO_1TOP_3BOT",
-                                "type": "INTRO",
-                                "title": "월간 위생교육 전 당부말씀",
-                                "cards": [
+                        intro_cfg = {"mode": intro_mode, "custom_text": intro_custom_text}
+                        slides, pre_log, err = generate_ai_storyboard(
+                            topic, edu_year_num, edu_month_str, body_slide_count, intro_cfg, gemini_files, combined_text, dialogue_mode=gemini_dialogue
+                        )
+
+                    if err:
+                        st.error(err)
+                    else:
+                        slides = [s for s in slides if s.get("layout") != "OUTRO_EVENT"]
+
+                        if slides and intro_mode != "당부 말씀 슬라이드 생략" and slides[0].get("layout") in ("INTRO_1TOP_3BOT", "INTRO_4GRID"):
+                            slides[0]["layout"] = "INTRO_1TOP_3BOT"
+                            if st.session_state.get("intro_full_slide_bytes") and "통째로" in intro_mode:
+                                slides[0]["custom_image_bytes"] = st.session_state["intro_full_slide_bytes"]
+                            elif "PPTX 업로드" in intro_mode:
+                                slides[0]["cards"] = [
                                     {"header": "생산본부", "sub": "생산본부장", "body": ldr_prod},
                                     {"header": "유제품생산부문", "sub": "유제품생산부문장", "body": ldr_dairy},
                                     {"header": "상온제품생산부문", "sub": "상온제품생산부문장", "body": ldr_ambient},
                                     {"header": "품질안전부문", "sub": "품질안전부문장", "body": ldr_qc}
-                                ],
-                                "script": intro_sc
-                            }
-                            if st.session_state.get("intro_full_slide_bytes") and "통째로" in intro_mode:
-                                intro_slide_obj["custom_image_bytes"] = st.session_state["intro_full_slide_bytes"]
-                            built_slides.append(intro_slide_obj)
-
-                        pdf_full_txt = "\n\n".join([f"[슬라이드 {p['page_num']}]\n{p['text']}" for p in pages_info])
-                        for idx, p_info in enumerate(pages_info):
-                            matched_script = scripts_list[idx].get("script", "") if idx < len(scripts_list) else p_info["text"]
-                            matched_title = scripts_list[idx].get("title", f"슬라이드 {p_info['page_num']}") if idx < len(scripts_list) else f"슬라이드 {p_info['page_num']}"
-                            built_slides.append({
-                                "layout": "CUSTOM_PDF_PAGE",
-                                "type": "BODY",
-                                "title": matched_title,
-                                "content": p_info["text"],
-                                "custom_image_bytes": p_info["image_bytes"],
-                                "script": matched_script
-                            })
+                                ]
 
                         if include_outro:
-                            built_slides.append(
+                            slides.append(
                                 build_fixed_event_slide(
                                     edu_month_num,
                                     ev_rank1,
@@ -2539,41 +3561,580 @@ def main():
                                 )
                             )
 
-                        built_slides = expand_scripts_for_target_duration(
-                            built_slides,
-                            topic=topic,
-                            edu_year_num=edu_year_num,
-                            edu_month_str=edu_month_str,
-                            target_minutes=target_video_mins,
-                            voice_speed=voice_speed,
-                            extra_source_text=f"{intro_custom_text}\n\n{pdf_full_txt}",
-                            dialogue_mode=gemini_dialogue
-                        )
-                        built_slides = enforce_opening_greeting(built_slides, dialogue_mode=gemini_dialogue)
-                        built_slides = enforce_edu_year_consistency(built_slides, edu_year_num, edu_month_num)
+                        with st.spinner(f"2/2단계: 약 {target_video_mins}분 분량 [{mode_btn_label}] 대본 심층 확장 및 [{VISUAL_OMNI_MODEL}] 3D 도면 생성 중..."):
+                            slides = expand_scripts_for_target_duration(
+                                slides,
+                                topic=topic,
+                                edu_year_num=edu_year_num,
+                                edu_month_str=edu_month_str,
+                                target_minutes=target_video_mins,
+                                voice_speed=voice_speed,
+                                extra_source_text=f"{intro_custom_text}\n\n{combined_text}",
+                                dialogue_mode=gemini_dialogue,
+                                edu_type_label="정기 위생교육"
+                            )
+                            slides = enforce_opening_greeting(slides, dialogue_mode=gemini_dialogue)
+                            slides = enforce_edu_year_consistency(slides, edu_year_num, edu_month_num)
 
-                        pure_chars = sum(len(re.sub(r'(진행자|파트너)\s*:\s*', '', str(s.get("script", ""))).strip()) for s in built_slides)
-                        est_min_done = (pure_chars / (420.0 * voice_speed)) + (len(built_slides) * 0.6 / 60.0)
-                        st.session_state["slides_data"] = built_slides
+                            local_custom_fonts = dict(st.session_state.get("custom_font_paths", {}))
+
+                            def _fill_visual(idx_s, s_obj):
+                                if s_obj.get("layout") in ("SPLIT_VISUAL", "COVER") and not s_obj.get("visual_bytes"):
+                                    s_obj["visual_bytes"] = generate_ai_illustration(
+                                        s_obj,
+                                        topic,
+                                        theme_mode,
+                                        openai_key=openai_key_input,
+                                        gemini_key=GEMINI_API_KEY,
+                                        custom_font_paths=local_custom_fonts
+                                    )
+                                return idx_s, s_obj
+
+                            with ThreadPoolExecutor(max_workers=3) as vis_exec:
+                                vis_futures = [vis_exec.submit(_fill_visual, i, s) for i, s in enumerate(slides)]
+                                for vf in as_completed(vis_futures):
+                                    r_i, r_s = vf.result()
+                                    slides[r_i] = r_s
+
+                        pure_chars = sum(len(re.sub(r'(진행자|파트너)\s*:\s*', '', str(s.get("script", ""))).strip()) for s in slides)
+                        est_min_done = (pure_chars / (420.0 * voice_speed)) + (len(slides) * 0.6 / 60.0)
+                        st.session_state["slides_data"] = slides
+                        st.session_state["pre_calc_log"] = pre_log
                         st.session_state["final_video_bytes"] = None
                         st.session_state["final_pptx_bytes"] = None
-                        st.success(f"총 {len(built_slides)}장 준비 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭]으로 이동하세요.")
+                        st.session_state["active_edu_meta"] = {
+                            "year": edu_year_num,
+                            "month": edu_month_num,
+                            "period_str": edu_ym_full_str,
+                            "ym_footer": f"{edu_year_num}년 {edu_month_num:02d}월",
+                            "file_tag": f"{edu_year_num}년_{edu_month_str}_위생교육",
+                            "topic": topic
+                        }
+                        st.success(f"총 {len(slides)}장 생성 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭]에서 확인하세요.")
+                else:
+                    if not existing_pdf_file:
+                        st.warning("PDF 파일을 먼저 업로드해주세요.")
+                    elif not PYMUPDF_AVAILABLE:
+                        st.error("requirements.txt에 PyMuPDF를 추가해주세요.")
+                    else:
+                        with st.spinner(f"PDF 고해상도 추출 및 {edu_ym_full_str} 기준 목표 {target_video_mins}분 [{mode_btn_label}] 대본 생성 중..."):
+                            has_intro_flag = (intro_mode != "당부 말씀 슬라이드 생략")
+                            pages_info = extract_pages_from_pdf(existing_pdf_file.getvalue())
+                            scripts_list = generate_scripts_for_existing_pdf(
+                                pages_info,
+                                edu_year_num,
+                                edu_month_str,
+                                topic,
+                                dialogue_mode=gemini_dialogue,
+                                has_intro_before=has_intro_flag
+                            )
+                            built_slides = []
+
+                            if has_intro_flag:
+                                if "통째로" in intro_mode:
+                                    intro_sc = (
+                                        f"진행자: {MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육 시작에 앞서 생산본부장님과 각 부문장님들의 당부 말씀을 함께 살펴보겠습니다. {intro_custom_text}\n"
+                                        f"파트너: 네, 현장에서 꼭 마음에 새기고 실천해야 할 핵심 당부 말씀이네요! 그럼 본격적인 교육을 시작해 볼까요?"
+                                        if gemini_dialogue else
+                                        f"{MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육을 시작하기에 앞서, 생산본부장님과 각 부문장님들의 당부 말씀을 먼저 전해드립니다. {intro_custom_text}"
+                                    )
+                                else:
+                                    intro_sc = (
+                                        f"진행자: {MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육 시작에 앞서 생산본부장님과 각 부문장님들의 당부 말씀을 함께 짚어보겠습니다. 먼저 생산본부장님께서는 {ldr_prod}\n"
+                                        f"파트너: 네, 이어서 유제품생산부문장님께서는 {ldr_dairy} 그리고 상온제품생산부문장님께서는 {ldr_ambient}\n"
+                                        f"진행자: 끝으로 품질안전부문장님께서는 {ldr_qc} 라고 강조해 주셨습니다. 현장에서 꼭 함께 실천해 주시길 바랍니다!"
+                                        if gemini_dialogue else
+                                        f"{MANDATORY_OPENING_LINE} {edu_ym_full_str} 정기 위생교육을 시작하기에 앞서, 생산본부장님과 각 부문장님들의 당부 말씀을 먼저 전해드립니다. {ldr_prod} 이어서 유제품생산부문장님께서는 {ldr_dairy} 상온제품생산부문장님께서는 {ldr_ambient} 끝으로 품질안전부문장님께서는 {ldr_qc}"
+                                    )
+
+                                intro_slide_obj = {
+                                    "layout": "INTRO_1TOP_3BOT",
+                                    "type": "INTRO",
+                                    "title": "월간 위생교육 전 당부말씀",
+                                    "cards": [
+                                        {"header": "생산본부", "sub": "생산본부장", "body": ldr_prod},
+                                        {"header": "유제품생산부문", "sub": "유제품생산부문장", "body": ldr_dairy},
+                                        {"header": "상온제품생산부문", "sub": "상온제품생산부문장", "body": ldr_ambient},
+                                        {"header": "품질안전부문", "sub": "품질안전부문장", "body": ldr_qc}
+                                    ],
+                                    "script": intro_sc
+                                }
+                                if st.session_state.get("intro_full_slide_bytes") and "통째로" in intro_mode:
+                                    intro_slide_obj["custom_image_bytes"] = st.session_state["intro_full_slide_bytes"]
+                                built_slides.append(intro_slide_obj)
+
+                            pdf_full_txt = "\n\n".join([f"[슬라이드 {p['page_num']}]\n{p['text']}" for p in pages_info])
+                            for idx, p_info in enumerate(pages_info):
+                                matched_script = scripts_list[idx].get("script", "") if idx < len(scripts_list) else p_info["text"]
+                                matched_title = scripts_list[idx].get("title", f"슬라이드 {p_info['page_num']}") if idx < len(scripts_list) else f"슬라이드 {p_info['page_num']}"
+                                built_slides.append({
+                                    "layout": "CUSTOM_PDF_PAGE",
+                                    "type": "BODY",
+                                    "title": matched_title,
+                                    "content": p_info["text"],
+                                    "custom_image_bytes": p_info["image_bytes"],
+                                    "script": matched_script
+                                })
+
+                            if include_outro:
+                                built_slides.append(
+                                    build_fixed_event_slide(
+                                        edu_month_num,
+                                        ev_rank1,
+                                        ev_rank2,
+                                        ev_rank3,
+                                        ev_prize_amount,
+                                        dialogue_mode=gemini_dialogue,
+                                        year_int=edu_year_num
+                                    )
+                                )
+
+                            built_slides = expand_scripts_for_target_duration(
+                                built_slides,
+                                topic=topic,
+                                edu_year_num=edu_year_num,
+                                edu_month_str=edu_month_str,
+                                target_minutes=target_video_mins,
+                                voice_speed=voice_speed,
+                                extra_source_text=f"{intro_custom_text}\n\n{pdf_full_txt}",
+                                dialogue_mode=gemini_dialogue,
+                                edu_type_label="정기 위생교육"
+                            )
+                            built_slides = enforce_opening_greeting(built_slides, dialogue_mode=gemini_dialogue)
+                            built_slides = enforce_edu_year_consistency(built_slides, edu_year_num, edu_month_num)
+
+                            pure_chars = sum(len(re.sub(r'(진행자|파트너)\s*:\s*', '', str(s.get("script", ""))).strip()) for s in built_slides)
+                            est_min_done = (pure_chars / (420.0 * voice_speed)) + (len(built_slides) * 0.6 / 60.0)
+                            st.session_state["slides_data"] = built_slides
+                            st.session_state["final_video_bytes"] = None
+                            st.session_state["final_pptx_bytes"] = None
+                            st.session_state["active_edu_meta"] = {
+                                "year": edu_year_num,
+                                "month": edu_month_num,
+                                "period_str": edu_ym_full_str,
+                                "ym_footer": f"{edu_year_num}년 {edu_month_num:02d}월",
+                                "file_tag": f"{edu_year_num}년_{edu_month_str}_위생교육",
+                                "topic": topic
+                            }
+                            st.success(f"총 {len(built_slides)}장 준비 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭]으로 이동하세요.")
+
+        # ---------------------------------------------------------
+        # [모드 B] 🛡️ 분기별 HACCP·CCP 정기교육 (PART 1 가변 이론 + PART 2 마스터 엑셀 직결)
+        # ---------------------------------------------------------
+        else:
+            default_q_idx = (int(today_dt.month) - 1) // 3
+            col_h0, col_h1, col_h2, col_h3, col_h4 = st.columns([0.85, 1.0, 0.8, 1.85, 1.2])
+            with col_h0:
+                h_year = st.number_input("교육 기준 연도:", min_value=2024, max_value=2035, value=int(today_dt.year), step=1, key="hac_year")
+            with col_h1:
+                h_quarter = st.selectbox("교육 분기:", ["1분기", "2분기", "3분기", "4분기"], index=default_q_idx, key="hac_q")
+            with col_h2:
+                h_month = st.number_input("시행 월:", min_value=1, max_value=12, value=int(today_dt.month), step=1, key="hac_month")
+            with col_h3:
+                h_main_title = st.text_input(
+                    "표지 메인 교육 제목:",
+                    value="식품안전관리인증기준(HACCP) 시스템 실무 및 CCP 모니터링 행동 지침",
+                    key="hac_main_title"
+                )
+            with col_h4:
+                h_target_mins = st.slider(
+                    "⏱️ 목표 교육 시간 (분):",
+                    min_value=6,
+                    max_value=20,
+                    value=13,
+                    step=1,
+                    key="hac_mins",
+                    help="PART 1 이론과 PART 2 팀별 CCP 기준 설명을 합쳐 목표 시간(10~15분)을 정상 말속도로 채웁니다."
+                )
+
+            h_period_label = f"{h_year}년 {h_quarter}({h_month}월)"
+            h_footer_ym = f"{h_year}년 {h_month:02d}월 ({h_quarter})"
+
+            st.markdown("### 📘 Step 1. [PART 01] 분기별 HACCP 이론 파트 설정 (매 분기 자유 변경)")
+            part1_mode = st.radio(
+                "PART 1 이론 슬라이드 구성 방식 선택:",
+                [
+                    "✨ 새 주제로 AI 맞춤 제작 (예: 스마트 HACCP 및 도입 방법의 이해 / 참고자료 첨부 또는 격리형 최신 웹 검색)",
+                    "📚 표준 HACCP 핵심 이론 4장 즉시 사용 (HA·CCP 정의 / 글로벌 적용 대상 / 도입 효과 / 12절차 기본 내장)",
+                    "📄 이미 완성된 PART 1 이론 PDF 업로드 (원본 이론 장표 디자인 그대로 앞부분에 결합)"
+                ],
+                index=0,
+                key="hac_p1_mode"
+            )
+
+            part1_topic = "HACCP의 이해 및 사전 예방적 식품안전 관리"
+            part1_slide_cnt = 4
+            use_p1_web_search = False
+            p1_sources = []
+            p1_extra_txt = ""
+            p1_pdf_only = None
+
+            if "새 주제로 AI" in part1_mode:
+                c_p1a, c_p1b = st.columns([1.25, 1])
+                with c_p1a:
+                    part1_topic = st.text_input(
+                        "이번 분기 PART 1 핵심 이론 주제:",
+                        value="스마트 HACCP(Smart HACCP) 개념 및 현장 도입·운영 방법의 이해",
+                        key="hac_p1_topic"
+                    )
+                    part1_slide_cnt = st.slider("PART 1 이론 슬라이드 생성 장수:", min_value=2, max_value=7, value=4, key="hac_p1_cnt")
+                    use_p1_web_search = st.checkbox(
+                        "🌐 오늘 날짜 기준 실시간 웹 검색(식약처·인증원 최신 자료) 반영 (※ PART 1 이론 생성에만 100% 격리 작동)",
+                        value=True,
+                        key="hac_p1_web",
+                        help="체크 시 PART 1 이론 슬라이드를 만들 때만 구글 검색을 참조합니다. PART 2 팀별 CCP 표에는 절대 개입하지 않습니다."
+                    )
+                with c_p1b:
+                    p1_sources = st.file_uploader(
+                        "PART 1 참고 문서/영상 업로드 (선택 · 미첨부 시 주제만으로 자동 생성):",
+                        type=["pdf", "pptx", "mp4"],
+                        accept_multiple_files=True,
+                        key="hac_p1_files"
+                    )
+                    p1_extra_txt = st.text_area(
+                        "PART 1에 꼭 포함할 강조 문구 / 개정 사항 메모 (선택):",
+                        height=95,
+                        placeholder="예: 중요관리점 자동 기록·관리 및 데이터 위·변조 방지 핵심 강조 등",
+                        key="hac_p1_memo"
+                    )
+            elif "표준 HACCP" in part1_mode:
+                part1_topic = "HACCP의 이해 (정의 · 글로벌 적용 대상 · 도입 효과 · 12절차)"
+                st.info("✅ 검증된 표준 HACCP 개요 4장(HA·CCP 정의, 글로벌 표준 및 적용 대상, 업체 측면 도입 효과, 7원칙 12절차)이 자동 배정됩니다.")
+            else:
+                part1_topic = st.text_input("목차에 표기할 PART 1 주제명:", value="HACCP 시스템 이론 및 실무 이해", key="hac_p1_pdf_topic")
+                p1_pdf_only = st.file_uploader("PART 1 이론 전용 PDF 파일 업로드:", type=["pdf"], key="hac_p1_pdf_up")
+
+            st.markdown("---")
+
+            st.markdown("### 📊 Step 2. [PART 02] 팀·품목별 CCP 모니터링 마스터 표 관리 (엑셀 업로드·다운로드 & 즉시 편집)")
+            st.caption("동일한 **[슬라이드_순서]**와 **[팀_품목명]**을 가진 행들은 한 장의 슬라이드 표에 위아래 행으로 자동 병합되며, 새로운 순서 번호와 팀명을 추가하면 새 슬라이드가 자동 생성됩니다.")
+
+            col_ex1, col_ex2, col_ex3 = st.columns([1.4, 1.0, 0.8])
+            with col_ex1:
+                uploaded_ccp_excel = st.file_uploader(
+                    "📤 PC에서 관리 중인 CCP 마스터 엑셀(.xlsx / .csv) 업로드 (업로드 즉시 아래 표에 반영):",
+                    type=["xlsx", "csv"],
+                    key="ccp_excel_uploader"
+                )
+                if uploaded_ccp_excel is not None:
+                    ex_sig = f"{uploaded_ccp_excel.name}_{uploaded_ccp_excel.size}"
+                    if st.session_state.get("last_ccp_excel_sig") != ex_sig:
+                        try:
+                            loaded_df = load_ccp_df_from_excel(uploaded_ccp_excel)
+                            if not loaded_df.empty:
+                                st.session_state["ccp_master_df"] = loaded_df
+                                st.session_state["last_ccp_excel_sig"] = ex_sig
+                                st.success(f"✅ `{uploaded_ccp_excel.name}` 로드 완료! (총 {len(loaded_df)}개 CCP 행 반영됨)")
+                            else:
+                                st.warning("업로드된 파일에서 유효한 CCP 데이터 행을 찾지 못했습니다.")
+                        except Exception as ex_err:
+                            st.error(f"엑셀 파일 읽기 오류: {ex_err}")
+
+            with col_ex2:
+                st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+                excel_bytes_now = export_ccp_df_to_excel_bytes(st.session_state["ccp_master_df"])
+                ext_dl = "xlsx" if OPENPYXL_AVAILABLE else "csv"
+                mime_dl = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv"
+                st.download_button(
+                    label=f"📥 현재 CCP 기준표 엑셀(.{ext_dl}) 다운로드",
+                    data=excel_bytes_now,
+                    file_name=f"연세유업_아산공장_HACCP_CCP_마스터기준표_{h_year}.xlsx" if OPENPYXL_AVAILABLE else f"연세유업_CCP_마스터_{h_year}.csv",
+                    mime=mime_dl,
+                    use_container_width=True
+                )
+
+            with col_ex3:
+                st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
+                if st.button("🔄 기본 9개 팀 초기값 복원", use_container_width=True):
+                    st.session_state["ccp_master_df"] = get_default_ccp_master_df()
+                    st.session_state["last_ccp_excel_sig"] = None
+                    st.rerun()
+
+            # 빠른 신규 팀 / CCP 행 추가 도우미
+            with st.expander("➕ 새 팀(신규 슬라이드) 또는 기존 팀 내 신규 CCP 행 빠르게 추가하기"):
+                cur_df_ref = st.session_state["ccp_master_df"]
+                existing_teams = list(dict.fromkeys([str(t).strip() for t in cur_df_ref["팀_품목명"].tolist() if str(t).strip()]))
+                next_slide_no = int(pd.to_numeric(cur_df_ref["슬라이드_순서"], errors="coerce").max() or 9) + 1
+
+                qa_c1, qa_c2, qa_c3, qa_c4 = st.columns([1.1, 1.5, 0.9, 1.1])
+                with qa_c1:
+                    add_target_type = st.selectbox("추가 방식", ["신규 팀 슬라이드 추가", "기존 팀에 CCP 행 추가"], key="qa_type")
+                with qa_c2:
+                    if add_target_type == "기존 팀에 CCP 행 추가" and existing_teams:
+                        qa_team = st.selectbox("대상 팀·품목 선택", existing_teams, key="qa_exist_team")
+                        matched_ord = cur_df_ref[cur_df_ref["팀_품목명"] == qa_team]["슬라이드_순서"].iloc[0]
+                        qa_ord = int(matched_ord)
+                    else:
+                        qa_team = st.text_input("신규 팀·품목명 입력", placeholder="예: 상온제품포장2팀(신규라인)", key="qa_new_team")
+                        qa_ord = st.number_input("슬라이드 순서 번호", min_value=1, max_value=99, value=next_slide_no, step=1, key="qa_ord")
+                with qa_c3:
+                    qa_code = st.selectbox("CCP 구분", ["CCP-1B", "CCP-2B", "CCP-3B", "CCP-1P", "CCP-2P", "CCP-3P", "CCP-4P"], key="qa_code")
+                with qa_c4:
+                    qa_proc = st.text_input("CCP 공정명", placeholder="예: 금속검출기 / 살균", key="qa_proc")
+
+                qa_c5, qa_c6, qa_c7 = st.columns([1.0, 1.2, 1.2])
+                with qa_c5:
+                    qa_haz = st.text_area("위해요소", value="금속성 이물" if "P" in qa_code else "장출혈성 대장균,\n리스테리아 모노사이토제네스", height=75, key="qa_haz")
+                with qa_c6:
+                    qa_lim = st.text_area("한계기준 (CL)", placeholder="예: Fe 1.5mm, SUS 2.5mm 이상 불검출", height=75, key="qa_lim")
+                with qa_c7:
+                    qa_mon = st.text_area("모니터링 방법 및 주기", placeholder="예: 작업 시작 전, 종료 후 / 2시간 간격", height=75, key="qa_mon")
+
+                qa_act = st.text_area("한계기준 이탈 시 개선조치", placeholder="① 즉시 작업 중지 및 보고...\n② 해당 생산분 격리 및 재검/폐기...", height=85, key="qa_act")
+                qa_note = st.text_input("슬라이드 하단 주석 (선택)", placeholder="예: *특정 포장기에 한함 (없으면 비워두세요)", key="qa_note")
+
+                if st.button("✅ 위 내용으로 CCP 마스터 표에 행 추가", use_container_width=True):
+                    if not str(qa_team).strip():
+                        st.warning("팀·품목명을 입력해주세요.")
+                    else:
+                        new_row_df = pd.DataFrame([{
+                            "슬라이드_순서": int(qa_ord),
+                            "사용여부": "Y",
+                            "팀_품목명": str(qa_team).strip(),
+                            "구분": str(qa_code).strip(),
+                            "CCP 공정명": str(qa_proc).strip(),
+                            "위해요소": str(qa_haz).strip(),
+                            "한계기준": str(qa_lim).strip(),
+                            "모니터링 방법 및 주기": str(qa_mon).strip(),
+                            "한계기준 이탈 시 개선조치": str(qa_act).strip(),
+                            "슬라이드 하단 주석": str(qa_note).strip()
+                        }], columns=CCP_MASTER_COLUMNS)
+                        st.session_state["ccp_master_df"] = pd.concat([st.session_state["ccp_master_df"], new_row_df], ignore_index=True)
+                        st.success(f"`{qa_team}` ({qa_code}) 항목이 마스터 표에 추가되었습니다! 우측 상단 다운로드 버튼으로 엑셀 백업본도 저장해 두실 수 있습니다.")
+                        st.rerun()
+
+            edited_ccp_df = st.data_editor(
+                st.session_state["ccp_master_df"],
+                num_rows="dynamic",
+                use_container_width=True,
+                height=420,
+                column_config={
+                    "슬라이드_순서": st.column_config.NumberColumn("순서", min_value=1, max_value=99, step=1, width="small"),
+                    "사용여부": st.column_config.SelectboxColumn("사용", options=["Y", "N"], default="Y", width="small"),
+                    "팀_품목명": st.column_config.TextColumn("팀·품목명 (슬라이드 단위)", width="medium"),
+                    "구분": st.column_config.TextColumn("구분", width="small"),
+                    "CCP 공정명": st.column_config.TextColumn("CCP 공정", width="small"),
+                    "위해요소": st.column_config.TextColumn("위해요소", width="medium"),
+                    "한계기준": st.column_config.TextColumn("한계기준 (CL)", width="medium"),
+                    "모니터링 방법 및 주기": st.column_config.TextColumn("모니터링 주기", width="medium"),
+                    "한계기준 이탈 시 개선조치": st.column_config.TextColumn("한계기준 이탈 시 개선조치", width="large"),
+                    "슬라이드 하단 주석": st.column_config.TextColumn("하단 주석", width="medium")
+                },
+                key="ccp_table_live_editor"
+            )
+            st.session_state["ccp_master_df"] = edited_ccp_df
+
+            active_rows_df = edited_ccp_df[edited_ccp_df["사용여부"].astype(str).str.upper() != "N"]
+            active_teams_list = list(dict.fromkeys([str(x).strip() for x in active_rows_df["팀_품목명"].tolist() if str(x).strip()]))
+            st.info(f"📌 **현재 PART 2 반영 예정 현황:** 총 **{len(active_teams_list)}개 팀·품목 슬라이드** ({len(active_rows_df)}개 활성 CCP 항목) ➡️ `{', '.join(active_teams_list)}`")
+
+            st.markdown("---")
+            with st.expander("⚙️ Step 3. 선택 옵션 (클로징 무결점 행동 수칙 / 이벤트 안내 추가 여부 — 기본값: 당부말씀·이벤트 제외)"):
+                h_add_closing_summary = st.checkbox("마지막 장에 'CCP 모니터링 담당자 4대 무결점 행동 수칙' 마무리 슬라이드 추가", value=True, key="hac_close_chk")
+                h_add_quiz_event = st.checkbox("마지막 장에 퀴즈 만점자 경품 이벤트 슬라이드도 추가 (기본 제외)", value=False, key="hac_ev_chk")
+                if h_add_quiz_event:
+                    hc_e1, hc_e2, hc_e3, hc_e4 = st.columns([1, 1, 1, 1.5])
+                    with hc_e1:
+                        h_ev_r1 = st.number_input("당첨 순번 1", min_value=1, max_value=500, value=int(h_month), step=1, key="hev1")
+                    with hc_e2:
+                        h_ev_r2 = st.number_input("당첨 순번 2", min_value=1, max_value=500, value=int(h_month) + 30, step=1, key="hev2")
+                    with hc_e3:
+                        h_ev_r3 = st.number_input("당첨 순번 3", min_value=1, max_value=500, value=int(h_month) + 60, step=1, key="hev3")
+                    with hc_e4:
+                        h_ev_prize = st.text_input("경품 강조 금액", value="10,000원", key="hev_p")
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            mode_btn_label = "NotebookLM 2인 대화형(남성진행)" if gemini_dialogue else "남성 전문강사 구어체"
+            if st.button(f"🚀 {h_period_label} HACCP·CCP 교육 · 목표 {h_target_mins}분 [{mode_btn_label}] 전체 슬라이드 일괄 생성", type="primary", use_container_width=True):
+                if not GEMINI_API_KEY:
+                    st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
+                elif len(active_teams_list) == 0:
+                    st.warning("PART 2 표에서 최소 1개 이상의 팀·품목 행이 사용여부 'Y' 상태여야 합니다.")
+                elif "완성된 PART 1 이론 PDF" in part1_mode and not p1_pdf_only:
+                    st.warning("PART 1 이론 전용 PDF 파일을 업로드하거나 다른 PART 1 구성 방식을 선택해주세요.")
+                else:
+                    p1_err = None
+                    pre_log_haccp = ""
+
+                    # 1) 표지 + 목차 생성
+                    header_slides = build_haccp_cover_and_toc_slides(
+                        edu_period_str=h_period_label,
+                        main_title=h_main_title,
+                        part1_topic=part1_topic,
+                        active_team_count=len(active_teams_list),
+                        dialogue_mode=gemini_dialogue,
+                        has_intro_before=False
+                    )
+
+                    # 2) PART 1 이론 슬라이드 준비
+                    part1_slides = []
+                    p1_ref_text_accum = p1_extra_txt
+                    if "새 주제로 AI" in part1_mode:
+                        search_tag = "실시간 식약처·인증원 웹 검색 연동" if use_p1_web_search else "첨부 자료·표준 지식 기반"
+                        with st.spinner(f"1/3단계: PART 1 이론('{part1_topic}') 슬라이드 {part1_slide_cnt}장 설계 중 ({search_tag})..."):
+                            g_files_p1 = []
+                            for f in p1_sources:
+                                ext = os.path.splitext(f.name)[1].lower()
+                                if ext == ".pptx":
+                                    ptxt, _ = extract_text_and_Media_from_pptx(f)
+                                    p1_ref_text_accum += f"\n\n[PART 1 참고 PPTX ({f.name})]:\n{ptxt}"
+                                elif ext == ".pdf" and PYMUPDF_AVAILABLE:
+                                    ppages = extract_pages_from_pdf(f.getvalue())
+                                    ptxt = "\n\n".join([f"[p.{p['page_num']}]\n{p['text']}" for p in ppages if p.get("text")])
+                                    p1_ref_text_accum += f"\n\n[PART 1 참고 PDF ({f.name})]:\n{ptxt}"
+                                elif ext == ".mp4":
+                                    with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
+                                        tmp.write(f.getbuffer())
+                                        t_p = tmp.name
+                                    try:
+                                        g_files_p1.append(build_inline_video_part(t_p))
+                                    finally:
+                                        if os.path.exists(t_p):
+                                            os.remove(t_p)
+                                else:
+                                    g_files_p1.append(types.Part.from_bytes(data=f.getvalue(), mime_type="application/pdf"))
+
+                            part1_slides, pre_log_haccp, p1_err = generate_haccp_part1_slides(
+                                part1_topic=part1_topic,
+                                edu_period_str=h_period_label,
+                                part1_slide_count=part1_slide_cnt,
+                                uploaded_gemini_files=g_files_p1,
+                                extra_source_text=p1_ref_text_accum,
+                                dialogue_mode=gemini_dialogue,
+                                use_web_search=use_p1_web_search
+                            )
+                    elif "표준 HACCP" in part1_mode:
+                        part1_slides = get_default_haccp_part1_slides(dialogue_mode=gemini_dialogue)
+                    else:
+                        if not PYMUPDF_AVAILABLE:
+                            p1_err = "PDF 처리를 위해 requirements.txt에 PyMuPDF가 필요합니다."
+                        else:
+                            with st.spinner("1/3단계: 업로드된 PART 1 이론 PDF 고해상도 변환 및 대본 추출 중..."):
+                                p1_pages = extract_pages_from_pdf(p1_pdf_only.getvalue())
+                                p1_scripts = generate_scripts_for_existing_pdf(
+                                    p1_pages,
+                                    h_year,
+                                    f"{h_month}월",
+                                    part1_topic,
+                                    dialogue_mode=gemini_dialogue,
+                                    has_intro_before=True,
+                                    edu_type_label="정기 HACCP 교육"
+                                )
+                                for idx_p, pg in enumerate(p1_pages):
+                                    m_sc = p1_scripts[idx_p].get("script", "") if idx_p < len(p1_scripts) else pg["text"]
+                                    m_ti = p1_scripts[idx_p].get("title", f"PART 1 이론 {pg['page_num']}") if idx_p < len(p1_scripts) else f"PART 1 이론 {pg['page_num']}"
+                                    part1_slides.append({
+                                        "layout": "CUSTOM_PDF_PAGE",
+                                        "type": "BODY",
+                                        "title": m_ti,
+                                        "content": pg["text"],
+                                        "custom_image_bytes": pg["image_bytes"],
+                                        "script": m_sc
+                                    })
+
+                    if p1_err:
+                        st.error(p1_err)
+                    else:
+                        # 3) PART 2 팀별 CCP 마스터 표 슬라이드 직결 조립 (AI 왜곡 0%)
+                        part2_slides = build_ccp_part2_slides_from_df(edited_ccp_df, dialogue_mode=gemini_dialogue)
+
+                        all_haccp_slides = header_slides + part1_slides + part2_slides
+                        if h_add_closing_summary:
+                            all_haccp_slides.append(build_haccp_closing_slide(h_period_label, len(active_teams_list), dialogue_mode=gemini_dialogue))
+                        if h_add_quiz_event:
+                            all_haccp_slides.append(
+                                build_fixed_event_slide(
+                                    h_month,
+                                    h_ev_r1,
+                                    h_ev_r2,
+                                    h_ev_r3,
+                                    h_ev_prize,
+                                    dialogue_mode=gemini_dialogue,
+                                    year_int=h_year,
+                                    edu_label="정기 HACCP 교육"
+                                )
+                            )
+
+                        # 4) 목표 시간(10~15분) 맞춤 대본 확장 (웹 검색 완전 차단 상태) + 3D 도면 병렬 렌더링
+                        with st.spinner(f"2/3단계: 총 {len(all_haccp_slides)}장 슬라이드에 대해 목표 {h_target_mins}분 맞춤 무결점 대본 확장 및 3D 도면 생성 중..."):
+                            ccp_text_dump = edited_ccp_df[edited_ccp_df["사용여부"].astype(str).str.upper() != "N"].to_string(index=False)
+                            all_haccp_slides = expand_scripts_for_target_duration(
+                                all_haccp_slides,
+                                topic=f"{part1_topic} 및 부서별 CCP 모니터링 실무",
+                                edu_year_num=h_year,
+                                edu_month_str=f"{h_quarter} {h_month}월",
+                                target_minutes=h_target_mins,
+                                voice_speed=voice_speed,
+                                extra_source_text=f"{p1_ref_text_accum}\n\n[아산공장 확정 CCP 마스터 기준표]:\n{ccp_text_dump}",
+                                dialogue_mode=gemini_dialogue,
+                                edu_type_label="현장 실무자 및 CCP 담당자 정기 교육"
+                            )
+                            all_haccp_slides = enforce_opening_greeting(all_haccp_slides, dialogue_mode=gemini_dialogue)
+                            all_haccp_slides = enforce_edu_year_consistency(
+                                all_haccp_slides,
+                                h_year,
+                                h_month,
+                                custom_ym_label=h_footer_ym
+                            )
+
+                            local_custom_fonts = dict(st.session_state.get("custom_font_paths", {}))
+
+                            def _fill_haccp_vis(idx_s, s_obj):
+                                if s_obj.get("layout") in ("SPLIT_VISUAL", "COVER") and not s_obj.get("visual_bytes"):
+                                    s_obj["visual_bytes"] = generate_ai_illustration(
+                                        s_obj,
+                                        part1_topic,
+                                        theme_mode,
+                                        openai_key=openai_key_input,
+                                        gemini_key=GEMINI_API_KEY,
+                                        custom_font_paths=local_custom_fonts
+                                    )
+                                return idx_s, s_obj
+
+                            with ThreadPoolExecutor(max_workers=3) as vis_exec:
+                                vis_futures = [vis_exec.submit(_fill_haccp_vis, i, s) for i, s in enumerate(all_haccp_slides)]
+                                for vf in as_completed(vis_futures):
+                                    r_i, r_s = vf.result()
+                                    all_haccp_slides[r_i] = r_s
+
+                        pure_chars = sum(len(re.sub(r'(진행자|파트너)\s*:\s*', '', str(s.get("script", ""))).strip()) for s in all_haccp_slides)
+                        est_min_done = (pure_chars / (420.0 * voice_speed)) + (len(all_haccp_slides) * 0.6 / 60.0)
+                        st.session_state["slides_data"] = all_haccp_slides
+                        st.session_state["pre_calc_log"] = pre_log_haccp
+                        st.session_state["final_video_bytes"] = None
+                        st.session_state["final_pptx_bytes"] = None
+                        st.session_state["active_edu_meta"] = {
+                            "year": h_year,
+                            "month": h_month,
+                            "period_str": h_period_label,
+                            "ym_footer": h_footer_ym,
+                            "file_tag": f"{h_year}년_{h_quarter}_{h_month}월_HACCP교육",
+                            "topic": part1_topic
+                        }
+                        st.success(f"🎉 총 {len(all_haccp_slides)}장(PART 1 이론 + PART 2 {len(active_teams_list)}개 팀 CCP 매뉴얼) 생성 완료! (순수 대사 {pure_chars:,}자 · 예상 재생 시간 약 {est_min_done:.1f}분) [2번 탭]에서 확인하세요.")
+
+    # 현재 생성된 교육 메타 정보 동기화
+    meta_now = st.session_state.get("active_edu_meta") or {}
+    cur_period_label = meta_now.get("period_str", f"{today_dt.year}년 {today_dt.month}월")
+    cur_ym_footer = meta_now.get("ym_footer", f"{today_dt.year}년 {today_dt.month:02d}월")
+    cur_file_tag = meta_now.get("file_tag", f"{today_dt.year}년_{today_dt.month}월_교육")
+    cur_topic_ref = meta_now.get("topic", "식품안전 위생 및 HACCP 관리")
 
     # ==========================================
-    # 탭 2: Full-HD 슬라이드 미리보기 & 대화 대본/도면 편집
+    # 탭 2: Full-HD 슬라이드 미리보기 & 대화 대본/표/도면 편집
     # ==========================================
     with tab2:
         if not st.session_state.get("slides_data"):
-            st.info("먼저 [1번 탭]에서 슬라이드 기획을 실행해 주십시오.")
+            st.info("먼저 [1번 탭]에서 슬라이드 생성을 실행해 주십시오.")
         else:
             total_s = len(st.session_state["slides_data"])
             pure_total_chars = sum(len(re.sub(r'(진행자|파트너)\s*:\s*', '', str(s.get("script", ""))).strip()) for s in st.session_state["slides_data"])
             est_total_sec = int((pure_total_chars / (7.0 * voice_speed)) + (total_s * 0.6))
             est_mm, est_ss = divmod(est_total_sec, 60)
 
-            st.markdown("### 🖥️ Full-HD(1920×1080) 슬라이드 미리보기 및 대화형 대본·3D 도면 편집")
+            st.markdown("### 🖥️ Full-HD(1920×1080) 슬라이드 미리보기 및 대본·CCP 표·3D 도면 편집")
             st.info(
-                f"⏱️ **현재 대본 분량 진단 ({edu_ym_full_str} 기준):** 총 **{total_s}장** | 순수 대사 **{pure_total_chars:,}자** "
+                f"⏱️ **현재 대본 분량 진단 ({cur_period_label} 기준):** 총 **{total_s}장** | 순수 대사 **{pure_total_chars:,}자** "
                 f"➡️ 현재 속도(`{voice_speed:.2f}x`) 기준 **예상 영상 길이: 약 {est_mm}분 {est_ss:02d}초** "
                 f"({'NotebookLM 2인 대화 모드(남성진행)' if gemini_dialogue else '1인 남성 강사 모드'})"
             )
@@ -2582,7 +4143,7 @@ def main():
 
             with tempfile.TemporaryDirectory() as preview_dir:
                 for idx, slide in enumerate(st.session_state["slides_data"]):
-                    slide["edu_ym_label"] = f"{edu_year_num}년 {edu_month_num:02d}월"
+                    slide["edu_ym_label"] = cur_ym_footer
                     cur_pure_len = len(re.sub(r'(진행자|파트너)\s*:\s*', '', str(slide.get("script", ""))).strip())
                     cur_sec = int(cur_pure_len / (7.0 * voice_speed))
                     is_expanded = (idx in (0, 1, total_s - 1))
@@ -2592,8 +4153,8 @@ def main():
                             new_title = st.text_input("슬라이드 제목", value=slide.get("title", ""), key=f"t_{idx}")
                             slide["title"] = new_title
 
-                            if slide.get("layout") == "COVER":
-                                new_sub = st.text_input("표지 부제목 (교육 연도·월 표기)", value=slide.get("subtitle", ""), key=f"sub_{idx}")
+                            if slide.get("layout") in ("COVER", "PART_DIVIDER"):
+                                new_sub = st.text_input("부제목 (교육 시기·설명 표기)", value=slide.get("subtitle", ""), key=f"sub_{idx}")
                                 slide["subtitle"] = new_sub
 
                             new_script = st.text_area(
@@ -2604,13 +4165,21 @@ def main():
                             )
                             slide["script"] = new_script
 
-                            if slide.get("layout") not in ("INTRO_1TOP_3BOT", "INTRO_4GRID", "OUTRO_EVENT", "CUSTOM_PDF_PAGE", "COVER"):
+                            if slide.get("layout") not in ("INTRO_1TOP_3BOT", "INTRO_4GRID", "OUTRO_EVENT", "CUSTOM_PDF_PAGE", "COVER", "PART_DIVIDER"):
+                                b_label = "슬라이드 하단 적용 기준 주석" if slide.get("layout") == "CCP_MATRIX" else "하단 핵심 원칙 배너 문구"
                                 new_bsum = st.text_input(
-                                    "하단 핵심 원칙 배너 문구 (길어도 글씨 크기 자동 조절됨)",
+                                    f"{b_label} (길어도 글씨 크기 자동 조절됨)",
                                     value=slide.get("bottom_summary", ""),
                                     key=f"bs_{idx}"
                                 )
                                 slide["bottom_summary"] = new_bsum
+
+                            # CCP_MATRIX 슬라이드일 경우 미리보기 탭에서도 셀 값을 즉시 미세 수정 가능
+                            if slide.get("layout") == "CCP_MATRIX" and slide.get("table_headers") and slide.get("table_rows"):
+                                with st.expander("📝 이 슬라이드의 CCP 표 셀 문구 직접 수정"):
+                                    t_df_local = pd.DataFrame(slide["table_rows"], columns=slide["table_headers"])
+                                    edited_local_tbl = st.data_editor(t_df_local, use_container_width=True, key=f"ccp_sub_ed_{idx}")
+                                    slide["table_rows"] = edited_local_tbl.fillna("").astype(str).values.tolist()
 
                             if slide.get("layout") in ("SPLIT_VISUAL", "COVER", "CARDS_3COL"):
                                 new_v_prompt = st.text_input(
@@ -2625,7 +4194,7 @@ def main():
                                         slide["layout"] = "SPLIT_VISUAL" if slide.get("layout") != "COVER" else "COVER"
                                         slide["visual_bytes"] = generate_ai_illustration(
                                             slide,
-                                            topic,
+                                            cur_topic_ref,
                                             theme_mode,
                                             openai_key=openai_key_input,
                                             gemini_key=GEMINI_API_KEY,
@@ -2637,7 +4206,7 @@ def main():
                                 part_vis = st.file_uploader("좌측 그림만 현장사진으로 교체", type=["png", "jpg", "jpeg"], key=f"pv_{idx}")
                                 if part_vis:
                                     slide["visual_bytes"] = part_vis.getvalue()
-                                    if slide.get("layout") != "COVER":
+                                    if slide.get("layout") not in ("COVER", "CCP_MATRIX"):
                                         slide["layout"] = "SPLIT_VISUAL"
                             with c_u2:
                                 full_rep = st.file_uploader("슬라이드 전체 이미지 통째 교체", type=["png", "jpg", "jpeg"], key=f"fr_{idx}")
@@ -2658,10 +4227,10 @@ def main():
     # ==========================================
     with tab3:
         if not st.session_state.get("slides_data"):
-            st.info("먼저 [1번 탭]에서 슬라이드 기획을 실행해 주십시오.")
+            st.info("먼저 [1번 탭]에서 슬라이드 생성을 실행해 주십시오.")
         else:
             slides_to_render = st.session_state["slides_data"]
-            st.markdown(f"### 🎬 최종 결과물 렌더링 및 다운로드 ({edu_ym_full_str} · 총 {len(slides_to_render)}장 · 1920×1080 Full-HD)")
+            st.markdown(f"### 🎬 최종 결과물 렌더링 및 다운로드 ({cur_period_label} · 총 {len(slides_to_render)}장 · 1920×1080 Full-HD)")
 
             col_b1, col_b2 = st.columns(2)
             with col_b1:
@@ -2673,13 +4242,13 @@ def main():
                             theme_mode,
                             leader_photos=st.session_state["leader_photos"]
                         )
-                        st.success("고해상도 이미지 PPTX 생성 완료! (발표자 노트에 대본이 수록되어 있습니다)")
+                        st.success("고해상도 이미지 PPTX 생성 완료! (발표자 노트에 전체 대본이 수록되어 있습니다)")
 
                 if st.session_state.get("final_pptx_bytes"):
                     st.download_button(
                         label="📥 파워포인트(.pptx) 파일 다운로드",
                         data=st.session_state["final_pptx_bytes"],
-                        file_name=f"연세유업_{edu_year_num}년_{edu_month_str}_위생교육_{datetime.date.today().strftime('%Y%m%d')}.pptx",
+                        file_name=f"연세유업_{cur_file_tag}_{datetime.date.today().strftime('%Y%m%d')}.pptx",
                         mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
                         use_container_width=True
                     )
@@ -2759,7 +4328,7 @@ def main():
                 st.download_button(
                     label="📥 완성된 MP4 교육 영상 다운로드",
                     data=st.session_state["final_video_bytes"],
-                    file_name=f"연세유업_{edu_year_num}년_{edu_month_str}_위생교육영상_{datetime.date.today().strftime('%Y%m%d')}.mp4",
+                    file_name=f"연세유업_{cur_file_tag}_영상_{datetime.date.today().strftime('%Y%m%d')}.mp4",
                     mime="video/mp4",
                     type="primary",
                     use_container_width=True
