@@ -185,7 +185,7 @@ custom_theme_css = """
 """
 
 # ==========================================
-# [5] 깃허브 font/ 폴더 자동 스캔, 특수기호 방어 및 Auto-Fit 텍스트 엔진
+# [5] 깃허브 font/ 폴더 스캔 · 받침 잘림 방지 · 슬라이드 단위 통일형 Auto-Fit 엔진
 # ==========================================
 FONT_SEARCH_DIRS = ["font", "fonts", "폰트", "."]
 
@@ -321,10 +321,11 @@ def wrap_text_by_pixel(text, font, max_width, draw):
     return lines
 
 def _measure_wrapped_block(lines, font, sz, line_spacing_ratio, draw):
+    """한글 받침(ㅁ, ㅂ, ㅎ 등) 하단이 절대 잘리지 않도록 실제 바운딩 박스 높이에 안전 여백(+6px)을 더해 측정합니다."""
     if not lines:
         return 0, 0, []
-    step_gap = max(3, int(round(sz * line_spacing_ratio)))
-    empty_h = max(6, int(round(sz * 0.45)))
+    step_gap = max(4, int(round(sz * line_spacing_ratio)))
+    empty_h = max(8, int(round(sz * 0.45)))
     line_metrics = []
     total_h = 0
     max_w = 0
@@ -332,16 +333,64 @@ def _measure_wrapped_block(lines, font, sz, line_spacing_ratio, draw):
         if not ln:
             lh = empty_h
             lw = 0
+            bb = (0, 0, 0, 0)
         else:
             bb = draw.textbbox((0, 0), ln, font=font)
             lw = bb[2] - bb[0]
-            raw_h = bb[3] - bb[1]
-            lh = max(sz + 2, raw_h + 2)
+            glyph_h = bb[3] - bb[1]
+            lh = max(int(round(sz * 1.18)), glyph_h + 6)
         max_w = max(max_w, lw)
         gap = step_gap if (idx < len(lines) - 1 and ln) else 0
-        line_metrics.append((ln, lw, lh, gap))
+        line_metrics.append((ln, lw, lh, gap, bb))
         total_h += lh + gap
     return max_w, total_h, line_metrics
+
+def compute_best_font_size(
+    draw,
+    text,
+    box_coords,
+    font_choice,
+    max_font_size,
+    min_font_size=12,
+    is_bold=False,
+    custom_font_paths=None,
+    line_spacing_ratio=0.34,
+    max_lines=None
+):
+    """주어진 박스 안에 잘림 없이 들어가는 최적의 폰트 크기와 그때의 텍스트 블록 높이를 사전 계산합니다."""
+    if text is None or not str(text).strip():
+        return int(max_font_size), 0
+    raw_str = str(text).strip()
+    x1, y1, x2, y2 = box_coords
+    avail_w = max(24, x2 - x1)
+    avail_h = max(18, y2 - y1)
+
+    for sz in range(int(max_font_size), int(min_font_size) - 1, -1):
+        ratio = line_spacing_ratio if sz > min_font_size + 2 else max(0.18, line_spacing_ratio * 0.68)
+        f_cand = load_pil_font(font_choice, sz, is_bold=is_bold, custom_font_paths=custom_font_paths)
+        lines = wrap_text_by_pixel(raw_str, f_cand, avail_w, draw)
+        non_empty_cnt = sum(1 for l in lines if l)
+        if max_lines is not None and non_empty_cnt > max_lines:
+            continue
+        mw, th, _ = _measure_wrapped_block(lines, f_cand, sz, ratio, draw)
+        if mw <= avail_w + 2 and th <= avail_h:
+            return sz, th
+
+    f_min = load_pil_font(font_choice, int(min_font_size), is_bold=is_bold, custom_font_paths=custom_font_paths)
+    lines_min = wrap_text_by_pixel(raw_str, f_min, avail_w, draw)
+    _, th_min, _ = _measure_wrapped_block(lines_min, f_min, int(min_font_size), 0.16, draw)
+    return int(min_font_size), th_min
+
+def unify_sibling_font_sizes(size_list, max_spread=3):
+    """
+    동일 슬라이드 내 형제 카드들의 폰트 크기를 통일합니다.
+    - 카드 간 편차가 작으면 100% 동일한 글자 크기로 통일합니다.
+    - 한 카드에만 유독 글이 매우 많은 경우에도 최대 편차를 3px 이내로 제한해 시각적 통일성을 유지합니다.
+    """
+    if not size_list:
+        return []
+    min_s = min(size_list)
+    return [min(s, min_s + max_spread) if (max(size_list) - min_s > 6) else min_s for s in size_list]
 
 def draw_autofit_textbox(
     draw,
@@ -355,14 +404,15 @@ def draw_autofit_textbox(
     custom_font_paths=None,
     align="left",
     valign="top",
-    line_spacing_ratio=0.32
+    line_spacing_ratio=0.34,
+    max_lines=None
 ):
     """
     주어진 사각형 영역(box_coords) 안에 모든 문장이 단 한 글자도 잘리지 않고 들어가도록
-    폰트 크기와 줄 간격을 자동으로 축소(Auto-Fit)하여 렌더링합니다.
+    폰트 크기와 줄 간격을 자동 조절(Auto-Fit)하며, 한글 상하 여백을 정밀 보정해 렌더링합니다.
     """
     if text is None:
-        return y_end if (y_end := box_coords[1]) else 0
+        return box_coords[1]
     raw_str = str(text).strip()
     x1, y1, x2, y2 = box_coords
     if not raw_str:
@@ -376,9 +426,11 @@ def draw_autofit_textbox(
     chosen_total_h = 0
 
     for sz in range(int(max_font_size), int(min_font_size) - 1, -1):
-        ratio = line_spacing_ratio if sz > min_font_size + 2 else max(0.16, line_spacing_ratio * 0.65)
+        ratio = line_spacing_ratio if sz > min_font_size + 2 else max(0.18, line_spacing_ratio * 0.68)
         f_cand = load_pil_font(font_choice, sz, is_bold=is_bold, custom_font_paths=custom_font_paths)
         lines = wrap_text_by_pixel(raw_str, f_cand, avail_w, draw)
+        if max_lines is not None and sum(1 for l in lines if l) > max_lines:
+            continue
         mw, th, metrics = _measure_wrapped_block(lines, f_cand, sz, ratio, draw)
         if mw <= avail_w + 2 and th <= avail_h:
             chosen_font = f_cand
@@ -390,7 +442,7 @@ def draw_autofit_textbox(
         for sz in range(int(min_font_size), 8, -1):
             f_cand = load_pil_font(font_choice, sz, is_bold=is_bold, custom_font_paths=custom_font_paths)
             lines = wrap_text_by_pixel(raw_str, f_cand, avail_w, draw)
-            mw, th, metrics = _measure_wrapped_block(lines, f_cand, sz, 0.12, draw)
+            mw, th, metrics = _measure_wrapped_block(lines, f_cand, sz, 0.14, draw)
             chosen_font = f_cand
             chosen_metrics = metrics
             chosen_total_h = th
@@ -404,7 +456,7 @@ def draw_autofit_textbox(
     else:
         cur_y = y1
 
-    for ln, lw, lh, gap in chosen_metrics:
+    for ln, lw, lh, gap, bb in chosen_metrics:
         if ln:
             if align == "center":
                 cur_x = x1 + max(0, (avail_w - lw) // 2)
@@ -412,8 +464,9 @@ def draw_autofit_textbox(
                 cur_x = x1 + max(0, avail_w - lw)
             else:
                 cur_x = x1
-            bb = draw.textbbox((0, 0), ln, font=chosen_font)
-            draw.text((cur_x, cur_y - bb[1]), ln, font=chosen_font, fill=fill)
+            glyph_h = bb[3] - bb[1]
+            y_pad = max(1, (lh - glyph_h) // 2)
+            draw.text((cur_x - bb[0], cur_y - bb[1] + y_pad), ln, font=chosen_font, fill=fill)
         cur_y += lh + gap
 
     return cur_y
@@ -712,10 +765,7 @@ def get_default_ccp_master_df():
     return pd.DataFrame(rows, columns=CCP_MASTER_COLUMNS)
 
 def load_ccp_df_from_excel(uploaded_file):
-    """
-    업로드된 마스터 엑셀(.xlsx) 또는 CSV 파일에서 CCP_마스터_데이터 표를 안전하게 파싱합니다.
-    상단에 제목 배너(1~2행)가 있는 양식과 1행부터 헤더가 시작하는 양식을 모두 자동 인식합니다.
-    """
+    """업로드된 마스터 엑셀(.xlsx) 또는 CSV 파일에서 CCP_마스터_데이터 표를 안전하게 파싱합니다."""
     fname = getattr(uploaded_file, "name", "").lower()
     raw_bytes = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file.read()
 
@@ -736,7 +786,6 @@ def load_ccp_df_from_excel(uploaded_file):
                 break
         raw_df = pd.read_excel(io.BytesIO(raw_bytes), sheet_name=target_sheet, header=header_row_idx)
 
-    # 열 이름 유연 매칭 (예: '팀_품목명 (슬라이드 제목 기준)' -> '팀_품목명')
     col_rename = {}
     for col in raw_df.columns:
         c_str = str(col).strip()
@@ -767,7 +816,6 @@ def load_ccp_df_from_excel(uploaded_file):
             norm_df[req_c] = "Y" if req_c == "사용여부" else (1 if req_c == "슬라이드_순서" else "")
 
     norm_df = norm_df[CCP_MASTER_COLUMNS].copy()
-    # 빈 서식 행 제거 (팀_품목명과 구분이 모두 비어 있는 행 제외)
     norm_df["팀_품목명"] = norm_df["팀_품목명"].fillna("").astype(str).str.strip()
     norm_df["구분"] = norm_df["구분"].fillna("").astype(str).str.strip()
     norm_df = norm_df[(norm_df["팀_품목명"] != "") | (norm_df["구분"] != "")].reset_index(drop=True)
@@ -849,10 +897,7 @@ def export_ccp_df_to_excel_bytes(ccp_df):
     return out.getvalue()
 
 def build_ccp_part2_slides_from_df(ccp_df, dialogue_mode=True):
-    """
-    마스터 데이터프레임에서 사용여부 'Y'인 행들을 (슬라이드_순서, 팀_품목명) 기준으로 묶어
-    PART 02 간지 슬라이드 + 각 팀별 6열 CCP_MATRIX 슬라이드 및 초기 정확 대본을 생성합니다.
-    """
+    """마스터 데이터프레임에서 사용여부 'Y'인 행들을 팀별로 묶어 PART 02 간지 + 6열 CCP_MATRIX 슬라이드를 생성합니다."""
     active_df = ccp_df[ccp_df["사용여부"].astype(str).str.upper() != "N"].copy()
     if active_df.empty:
         return []
@@ -881,7 +926,6 @@ def build_ccp_part2_slides_from_df(ccp_df, dialogue_mode=True):
         "script": div_script
     })
 
-    # 순서 유지 그룹화
     grouped_keys = []
     seen = set()
     for _, r in active_df.iterrows():
@@ -960,13 +1004,13 @@ def get_default_haccp_part1_slides(dialogue_mode=True):
             "content": "",
             "cards": [
                 {
-                    "header": "HA (위해요소분석 · Hazard Analysis)",
+                    "header": "HA (위해요소분석)",
                     "sub": "",
                     "metric": "사전 위해 예측",
                     "body": "- 원료와 제조 공정에서 발생 가능한 생물학적·화학적·물리적 위해요소를 사전에 과학적으로 예측하고 파악하는 단계"
                 },
                 {
-                    "header": "CCP (중요관리점 · Critical Control Point)",
+                    "header": "CCP (중요관리점)",
                     "sub": "",
                     "metric": "필수 중점 제어",
                     "body": "- 파악된 위해요소를 예방·제어하거나 허용 수준 이하로 감소시킬 수 있는 핵심 공정이나 단계를 지정하여 집중 관리"
@@ -991,13 +1035,13 @@ def get_default_haccp_part1_slides(dialogue_mode=True):
             "content": "",
             "cards": [
                 {
-                    "header": "국제기구 및 선진국 적극 권장",
+                    "header": "국제기구 및 선진국 권장",
                     "sub": "",
                     "metric": "Codex·WHO·FAO",
                     "body": "- 전 세계적으로 가장 효과적이고 효율적인 식품 안전 관리 체계로 인정\n- 미국, 일본, 유럽연합 및 국제기구(Codex, WHO, FAO)에서 모든 식품에 적용 권장"
                 },
                 {
-                    "header": "국내 주요 식품 영업장 폭넓은 적용",
+                    "header": "국내 주요 식품 영업장 적용",
                     "sub": "",
                     "metric": "전 업종 확대",
                     "body": "- 식품제조·가공업, 건강기능식품제조업, 집단급식소, 식품냉동·냉장업 등 제조부터 유통·접객 전반에 적용"
@@ -1024,7 +1068,7 @@ def get_default_haccp_part1_slides(dialogue_mode=True):
                 {
                     "header": "체계적 자율 위생관리",
                     "sub": "",
-                    "metric": "자율 시스템",
+                    "metric": "자율 관리 확립",
                     "body": "- 기존의 수동적 관리에서 벗어나 현장이 스스로 위해요소를 점검·통제하는 체계적인 자율 위생관리 시스템 확립"
                 },
                 {
@@ -1036,7 +1080,7 @@ def get_default_haccp_part1_slides(dialogue_mode=True):
                 {
                     "header": "불량 감소 및 경제성 확보",
                     "sub": "",
-                    "metric": "클레임·폐기 감소",
+                    "metric": "클레임·폐기 저감",
                     "body": "- 장기적으로 제품 불량률, 소비자 불만, 반품 및 폐기량 감소로 고객 신뢰도와 경제적 이익 동시 확보"
                 }
             ],
@@ -1062,7 +1106,7 @@ def get_default_haccp_part1_slides(dialogue_mode=True):
                     "header": "준비 1~5단계 (기반 구축)",
                     "sub": "",
                     "metric": "",
-                    "body": "[V] 1. HACCP 팀 구성  /  2. 제품설명서 작성\n[V] 3. 용도 확인  /  4. 공정흐름도 작성  /  5. 공정흐름도 현장 확인"
+                    "body": "[V] 1. HACCP 팀 구성  /  2. 제품설명서 작성\n[V] 3. 용도 확인  /  4. 공정흐름도 작성\n[V] 5. 공정흐름도 현장 확인"
                 },
                 {
                     "header": "원칙 1~2 (6~7단계: 위해분석·CCP 결정)",
@@ -1350,7 +1394,7 @@ def generate_procedural_infographic(slide_obj, theme_mode, custom_font_paths=Non
             raw_b,
             (nx1 + 138, ny1 + 62, nx2 - 22, ny2 - 14),
             "연세본문체",
-            max_font_size=20,
+            max_font_size=21,
             min_font_size=12,
             fill=ink,
             is_bold=False,
@@ -1723,7 +1767,7 @@ def create_natural_tts_audio(script_text, output_path, tts_config, return_meta=F
     return (output_path, meta) if return_meta else output_path
 
 # ==========================================
-# [9] Full HD (1920x1080) 고해상도 슬라이드 렌더링 엔진 (6열 CCP_MATRIX & Auto-Fit 통합)
+# [9] Full HD (1920x1080) 고해상도 슬라이드 렌더링 엔진 (테두리 무결점 & 통일형 스마트 폰트)
 # ==========================================
 def paste_image_contain(base_img, img_bytes, box_coords, bg_color=(248, 250, 252)):
     x1, y1, x2, y2 = box_coords
@@ -1782,6 +1826,30 @@ def draw_background_grid_hd(draw, width, height, theme_mode):
         draw.rectangle([(26, 26), (width - 26, height - 26)], outline=(16, 185, 129), width=3)
         draw.rectangle([(36, 36), (width - 36, height - 36)], outline=(6, 95, 70), width=1)
 
+def draw_card_frame_with_header(draw, box_coords, header_h, card_bg_col, header_bg_col, border_col, border_w=3, radius=18, is_light=True):
+    """
+    카드 상단 소제목 바가 외곽 둥근 테두리를 덮어 잘라먹지 않도록
+    배경 -> 상단 곡률 맞춘 헤더 바 -> 구분선 -> 최상단 외곽 둥근 테두리 순서로 깔끔하게 렌더링합니다.
+    """
+    x1, y1, x2, y2 = box_coords
+    shadow_col = (212, 222, 235) if is_light else (4, 9, 18)
+    draw.rounded_rectangle([(x1 + 4, y1 + 5), (x2 + 4, y2 + 5)], radius=radius, fill=shadow_col)
+    draw.rounded_rectangle([(x1, y1), (x2, y2)], radius=radius, fill=card_bg_col)
+    if header_h > 0:
+        draw.rounded_rectangle([(x1, y1), (x2, y1 + header_h)], radius=radius, fill=header_bg_col)
+        if header_h > radius:
+            draw.rectangle([(x1, y1 + header_h - radius), (x2, y1 + header_h)], fill=header_bg_col)
+        div_col = (147, 197, 253) if is_light else border_col
+        draw.line([(x1 + 2, y1 + header_h), (x2 - 2, y1 + header_h)], fill=div_col, width=2)
+    draw.rounded_rectangle([(x1, y1), (x2, y2)], radius=radius, fill=None, outline=border_col, width=border_w)
+
+def _is_redundant_metric(header_str, metric_str):
+    if not metric_str:
+        return True
+    nm = re.sub(r'[\s\.\-_:\(\)\[\]]', '', str(metric_str)).upper()
+    nh = re.sub(r'[\s\.\-_:\(\)\[\]]', '', str(header_str)).upper()
+    return (not nm) or (nm in nh)
+
 def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font_config, theme_mode, leader_photos=None):
     width, height = 1920, 1080
 
@@ -1800,7 +1868,6 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
     body_font_name = font_config.get("body_font", "연세본문체")
     custom_paths = font_config.get("custom_paths", {})
 
-    f_hero = load_pil_font(title_font_name, 70, is_bold=True, custom_font_paths=custom_paths)
     f_quote = load_pil_font(title_font_name, 64, is_bold=True, custom_font_paths=custom_paths)
     f_card_title = load_pil_font(title_font_name, 30, is_bold=True, custom_font_paths=custom_paths)
     f_badge_dept = load_pil_font(title_font_name, 21, is_bold=True, custom_font_paths=custom_paths)
@@ -1811,7 +1878,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
     is_light = "10월" in theme_mode
     leader_photos = leader_photos or {}
 
-    # 1) 당부말씀 슬라이드 (Auto-Fit)
+    # 1) 당부말씀 슬라이드 (상단 1 + 하단 3부문장 통일 폰트 & Auto-Fit)
     if layout in ("INTRO_1TOP_3BOT", "INTRO_4GRID"):
         draw.rectangle([(0, 0), (width, height)], fill=(244, 246, 250))
         title_txt = slide_data.get("title", "월간 위생교육 전 당부말씀")
@@ -1860,9 +1927,9 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         draw_autofit_textbox(
             draw,
             top_card.get("body", ""),
-            (divider_x + 70, ty1 + 24, tx2 - 32, ty2 - 22),
+            (divider_x + 70, ty1 + 22, tx2 - 32, ty2 - 20),
             body_font_name,
-            max_font_size=23,
+            max_font_size=26,
             min_font_size=12,
             fill=(30, 41, 59),
             is_bold=False,
@@ -1880,6 +1947,24 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         card_w = 576
         gap_x = 36
         by1, by2 = 424, 1044
+
+        # 하단 3부문장 카드 글자 크기 통일 계산
+        bot_raw_sizes = []
+        for i in range(3):
+            c_data = cards[i + 1] if (i + 1) < len(cards) else {}
+            bx1_tmp = 60 + i * (card_w + gap_x)
+            sz_i, _ = compute_best_font_size(
+                draw,
+                c_data.get("body", ""),
+                (bx1_tmp + 34, by1 + 156, bx1_tmp + card_w - 28, by2 - 22),
+                body_font_name,
+                max_font_size=25,
+                min_font_size=12,
+                custom_font_paths=custom_paths,
+                line_spacing_ratio=0.34
+            )
+            bot_raw_sizes.append(sz_i)
+        bot_unified_sizes = unify_sibling_font_sizes(bot_raw_sizes, max_spread=2)
 
         for i in range(3):
             bx1 = 60 + i * (card_w + gap_x)
@@ -1902,8 +1987,20 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                 bb_tag = draw.textbbox((0, 0), short_tag, font=f_badge_dept)
                 draw.text((cx_b - (bb_tag[2] - bb_tag[0]) // 2, cy_b - 12), short_tag, font=f_badge_dept, fill=navy_col)
 
-            draw.text((bx1 + 154, by1 + 40), dept_str, font=f_badge_dept, fill=(100, 116, 139))
-            draw.text((bx1 + 154, by1 + 70), role_str, font=f_card_title, fill=(15, 23, 42))
+            draw.text((bx1 + 154, by1 + 38), dept_str, font=f_badge_dept, fill=(100, 116, 139))
+            draw_autofit_textbox(
+                draw,
+                role_str,
+                (bx1 + 154, by1 + 66, bx2 - 72, by1 + 116),
+                title_font_name,
+                max_font_size=29,
+                min_font_size=18,
+                fill=(15, 23, 42),
+                is_bold=True,
+                custom_font_paths=custom_paths,
+                valign="center",
+                max_lines=1
+            )
             draw.text((bx2 - 68, by1 + 20), "“", font=f_quote, fill=(203, 213, 225))
             draw.line([(bx1 + 32, by1 + 142), (bx2 - 32, by1 + 142)], fill=(235, 240, 246), width=2)
 
@@ -1912,7 +2009,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                 body_str,
                 (bx1 + 34, by1 + 156, bx2 - 28, by2 - 22),
                 body_font_name,
-                max_font_size=22,
+                max_font_size=bot_unified_sizes[i],
                 min_font_size=11,
                 fill=(45, 55, 72),
                 is_bold=False,
@@ -1924,7 +2021,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         img.save(output_path, quality=95)
         return output_path
 
-    # 2) 이벤트 안내 고정 양식 슬라이드
+    # 2) 이벤트 안내 고정 양식 슬라이드 (전 항목 잘림 방지)
     if layout == "OUTRO_EVENT":
         draw_background_grid_hd(draw, width, height, "10월 스타일")
 
@@ -1942,12 +2039,36 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         ev_closing = slide_data.get("event_closing", "많은 관심과 적극적인 참여 부탁드립니다.")
 
         main_t = slide_data.get("title", f"{ev_month} 위생교육 이벤트 안내")
-        bb_t = draw.textbbox((0, 0), main_t, font=f_hero)
-        draw.text(((width - (bb_t[2] - bb_t[0])) // 2, cy1 + 72), main_t, font=f_hero, fill=(15, 23, 42))
+        draw_autofit_textbox(
+            draw,
+            main_t,
+            (cx1 + 80, cy1 + 58, cx2 - 80, cy1 + 158),
+            title_font_name,
+            max_font_size=68,
+            min_font_size=36,
+            fill=(15, 23, 42),
+            is_bold=True,
+            custom_font_paths=custom_paths,
+            align="center",
+            valign="center",
+            max_lines=1
+        )
 
         sub_t = slide_data.get("subtitle", f"마지막으로 {ev_month} 위생교육 이벤트 안내입니다!")
-        bb_s = draw.textbbox((0, 0), sub_t, font=f_card_title)
-        draw.text(((width - (bb_s[2] - bb_s[0])) // 2, cy1 + 176), sub_t, font=f_card_title, fill=(100, 116, 139))
+        draw_autofit_textbox(
+            draw,
+            sub_t,
+            (cx1 + 80, cy1 + 168, cx2 - 80, cy1 + 232),
+            title_font_name,
+            max_font_size=31,
+            min_font_size=20,
+            fill=(100, 116, 139),
+            is_bold=True,
+            custom_font_paths=custom_paths,
+            align="center",
+            valign="center",
+            max_lines=1
+        )
 
         bar_x1, bar_x2 = 360, 1560
         bar_h = 110
@@ -1977,11 +2098,13 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                 seg1 = f"{ev_month}은 만점자 중 순번 "
                 seg2 = ev_ranks
                 seg3 = " 분에게"
-                draw.text((tx_start, ty_text), seg1, font=f_ev_row, fill=(30, 41, 59))
-                w1 = draw.textbbox((0, 0), seg1, font=f_ev_row)[2]
-                draw.text((tx_start + w1, ty_text), seg2, font=f_ev_row, fill=(220, 38, 38))
-                w2 = draw.textbbox((0, 0), seg2, font=f_ev_row)[2]
-                draw.text((tx_start + w1 + w2, ty_text), seg3, font=f_ev_row, fill=(30, 41, 59))
+                total_seg_w = draw.textbbox((0, 0), seg1 + seg2 + seg3, font=f_ev_row)[2]
+                row_f = f_ev_row if total_seg_w <= (bar_x2 - tx_start - 24) else load_pil_font(title_font_name, 30, is_bold=True, custom_font_paths=custom_paths)
+                draw.text((tx_start, ty_text), seg1, font=row_f, fill=(30, 41, 59))
+                w1 = draw.textbbox((0, 0), seg1, font=row_f)[2]
+                draw.text((tx_start + w1, ty_text), seg2, font=row_f, fill=(220, 38, 38))
+                w2 = draw.textbbox((0, 0), seg2, font=row_f)[2]
+                draw.text((tx_start + w1 + w2, ty_text), seg3, font=row_f, fill=(30, 41, 59))
             elif idx_b == 1:
                 seg1 = ev_prize_hi
                 seg2 = ev_prize_rest
@@ -2005,26 +2128,29 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         img.save(output_path, quality=95)
         return output_path
 
-    # 공통 테마 컬러 세팅
+    # 공통 테마 컬러 세팅 (다크모드 카드 헤더 배경색 분리로 소제목 영역 가독성 확보)
     draw_background_grid_hd(draw, width, height, theme_mode)
     text_main_col = (15, 23, 42) if is_light else (248, 250, 252)
-    text_sub_col = (51, 65, 85) if is_light else (203, 213, 225)
-    card_bg_col = (255, 255, 255) if is_light else (15, 28, 48)
+    text_sub_col = (30, 41, 59) if is_light else (226, 232, 240)
+    card_bg_col = (255, 255, 255) if is_light else (14, 26, 46)
     card_border_col = (30, 64, 175) if is_light else (16, 185, 129)
+    slide_header_bg = (30, 58, 138) if is_light else (15, 28, 48)
+    card_header_bg = (30, 58, 138) if is_light else (24, 46, 80)
 
     # 3) 분기 HACCP 전용 섹션 간지 슬라이드 (PART_DIVIDER)
     if layout == "PART_DIVIDER":
         bx1, by1, bx2, by2 = 160, 210, 1760, 870
         draw.rounded_rectangle([(bx1 + 10, by1 + 10), (bx2 + 10, by2 + 10)], radius=28, fill=(203, 213, 225) if is_light else (5, 10, 20))
-        draw.rounded_rectangle([(bx1, by1), (bx2, by2)], radius=28, fill=card_bg_col, outline=card_border_col, width=5)
+        draw.rounded_rectangle([(bx1, by1), (bx2, by2)], radius=28, fill=card_bg_col)
         draw.rounded_rectangle([(bx1, by1), (bx2, by1 + 26)], radius=12, fill=card_border_col)
+        draw.rounded_rectangle([(bx1, by1), (bx2, by2)], radius=28, fill=None, outline=card_border_col, width=5)
 
         p_badge = slide_data.get("part_badge", "PART 02")
-        draw.rounded_rectangle([(790, by1 + 95), (1130, by1 + 170)], radius=36, fill=(30, 58, 138) if is_light else (6, 78, 59))
+        draw.rounded_rectangle([(790, by1 + 92), (1130, by1 + 168)], radius=36, fill=(30, 58, 138) if is_light else (6, 95, 70), outline=card_border_col, width=2)
         draw_autofit_textbox(
             draw,
             p_badge,
-            (810, by1 + 102, 1110, by1 + 163),
+            (810, by1 + 98, 1110, by1 + 162),
             title_font_name,
             max_font_size=36,
             min_font_size=22,
@@ -2038,7 +2164,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         draw_autofit_textbox(
             draw,
             slide_data.get("title", "CCP 모니터링 담당자 교육"),
-            (bx1 + 90, by1 + 210, bx2 - 90, by1 + 380),
+            (bx1 + 90, by1 + 205, bx2 - 90, by1 + 380),
             title_font_name,
             max_font_size=68,
             min_font_size=36,
@@ -2049,15 +2175,15 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
             valign="center"
         )
 
-        draw.line([(560, by1 + 415), (1360, by1 + 415)], fill=card_border_col, width=4)
+        draw.line([(540, by1 + 412), (1380, by1 + 412)], fill=card_border_col, width=4)
 
         draw_autofit_textbox(
             draw,
             slide_data.get("subtitle", "부서별 한계기준 및 이상 발생 시 즉각 조치 매뉴얼"),
-            (bx1 + 100, by1 + 445, bx2 - 100, by2 - 70),
+            (bx1 + 100, by1 + 440, bx2 - 100, by2 - 65),
             body_font_name,
-            max_font_size=32,
-            min_font_size=18,
+            max_font_size=34,
+            min_font_size=20,
             fill=text_sub_col,
             is_bold=False,
             custom_font_paths=custom_paths,
@@ -2068,27 +2194,40 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         img.save(output_path, quality=95)
         return output_path
 
-    # 4) 표지 슬라이드 (COVER)
+    # 4) 표지 슬라이드 (COVER - 부제목 구분선 및 전 영역 Auto-Fit)
     if layout == "COVER":
         box_x1, box_y1, box_x2, box_y2 = 110, 150, 1810, 930
         draw.rounded_rectangle([(box_x1 + 8, box_y1 + 8), (box_x2 + 8, box_y2 + 8)], radius=26, fill=(203, 213, 225) if is_light else (5, 10, 20))
-        draw.rounded_rectangle([(box_x1, box_y1), (box_x2, box_y2)], radius=26, fill=card_bg_col, outline=card_border_col, width=5)
-        draw.rectangle([(box_x1, box_y1), (box_x1 + 32, box_y2)], fill=card_border_col)
+        draw.rounded_rectangle([(box_x1, box_y1), (box_x2, box_y2)], radius=26, fill=card_bg_col)
+        draw.rectangle([(box_x1, box_y1 + 18), (box_x1 + 30, box_y2 - 18)], fill=card_border_col)
+        draw.rounded_rectangle([(box_x1, box_y1), (box_x2, box_y2)], radius=26, fill=None, outline=card_border_col, width=5)
 
         has_cover_vis = bool(slide_data.get("visual_bytes"))
-        text_max_w = 960 if has_cover_vis else 1500
+        text_max_w = 955 if has_cover_vis else 1500
 
-        badge_txt = "YONSEI DAIRY | FOOD SAFETY & HACCP EDUCATION"
-        draw.text((box_x1 + 85, box_y1 + 76), badge_txt, font=f_card_title, fill=(2, 132, 199) if is_light else (52, 211, 153))
+        badge_txt = "YONSEI DAIRY  |  FOOD SAFETY & HACCP EDUCATION"
+        draw_autofit_textbox(
+            draw,
+            badge_txt,
+            (box_x1 + 85, box_y1 + 62, box_x1 + 85 + text_max_w, box_y1 + 114),
+            title_font_name,
+            max_font_size=29,
+            min_font_size=18,
+            fill=(2, 132, 199) if is_light else (52, 211, 153),
+            is_bold=True,
+            custom_font_paths=custom_paths,
+            valign="center",
+            max_lines=1
+        )
 
         main_title = slide_data.get("title", "정기 위생교육")
-        title_end_y = draw_autofit_textbox(
+        draw_autofit_textbox(
             draw,
             main_title,
-            (box_x1 + 85, box_y1 + 150, box_x1 + 85 + text_max_w, box_y1 + 460),
+            (box_x1 + 85, box_y1 + 132, box_x1 + 85 + text_max_w, box_y1 + 438),
             title_font_name,
-            max_font_size=68,
-            min_font_size=32,
+            max_font_size=66,
+            min_font_size=34,
             fill=text_main_col,
             is_bold=True,
             custom_font_paths=custom_paths,
@@ -2096,54 +2235,74 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
             line_spacing_ratio=0.25
         )
 
-        sub_txt = slide_data.get("subtitle", "") or slide_data.get("content", "")
+        sub_txt = str(slide_data.get("subtitle", "") or slide_data.get("content", "")).strip()
         if sub_txt:
+            sub_bg = (239, 246, 255) if is_light else (22, 42, 72)
+            draw.rounded_rectangle(
+                [(box_x1 + 85, box_y1 + 462), (box_x1 + 85 + text_max_w, box_y1 + 574)],
+                radius=14,
+                fill=sub_bg,
+                outline=card_border_col,
+                width=2
+            )
             draw_autofit_textbox(
                 draw,
                 sub_txt,
-                (box_x1 + 85, max(box_y1 + 470, title_end_y + 20), box_x1 + 85 + text_max_w, box_y2 - 155),
+                (box_x1 + 110, box_y1 + 472, box_x1 + 65 + text_max_w, box_y1 + 564),
                 title_font_name,
-                max_font_size=33,
-                min_font_size=18,
+                max_font_size=32,
+                min_font_size=19,
                 fill=text_sub_col,
                 is_bold=True,
                 custom_font_paths=custom_paths,
-                valign="top"
+                valign="center"
             )
 
         if has_cover_vis:
-            cx1, cy1, cx2, cy2 = box_x2 - 610, box_y1 + 90, box_x2 - 70, box_y1 + 630
+            cx1, cy1, cx2, cy2 = box_x2 - 610, box_y1 + 78, box_x2 - 70, box_y1 + 618
             paste_image_contain(img, slide_data["visual_bytes"], (cx1, cy1, cx2, cy2), bg_color=(238, 244, 252) if is_light else (13, 25, 43))
-            draw.rectangle([(cx1, cy1), (cx2, cy2)], outline=card_border_col, width=4)
+            draw.rounded_rectangle([(cx1, cy1), (cx2, cy2)], radius=14, fill=None, outline=card_border_col, width=4)
 
-        draw.line([(box_x1 + 85, box_y2 - 135), (box_x2 - 85, box_y2 - 135)], fill=card_border_col, width=3)
+        draw.line([(box_x1 + 85, box_y2 - 130), (box_x2 - 85, box_y2 - 130)], fill=card_border_col, width=3)
         ym_label = slide_data.get("edu_ym_label") or datetime.date.today().strftime('%Y년 %m월')
-        footer_info = f"품질안전부문 식품안전팀 곽정혁  |  {ym_label}"
-        draw.text((box_x1 + 85, box_y2 - 92), footer_info, font=f_card_title, fill=text_main_col)
+        footer_info = f"품질안전부문 식품안전팀 곽정혁   |   {ym_label}"
+        draw_autofit_textbox(
+            draw,
+            footer_info,
+            (box_x1 + 85, box_y2 - 106, box_x2 - 85, box_y2 - 42),
+            title_font_name,
+            max_font_size=30,
+            min_font_size=20,
+            fill=text_main_col,
+            is_bold=True,
+            custom_font_paths=custom_paths,
+            valign="center",
+            max_lines=1
+        )
         img.save(output_path, quality=95)
         return output_path
 
     # 5) 본론 공통 상단 타이틀 바
-    header_bg = (30, 58, 138) if is_light else (15, 28, 48)
-    draw.rectangle([(60, 44), (1860, 150)], fill=header_bg, outline=card_border_col, width=3)
+    draw.rectangle([(60, 44), (1860, 150)], fill=slide_header_bg, outline=card_border_col, width=3)
     draw.rectangle([(60, 44), (82, 150)], fill=(56, 189, 248) if is_light else (16, 185, 129))
     draw_autofit_textbox(
         draw,
         slide_data.get("title", f"슬라이드 {slide_idx + 1}"),
         (108, 52, 1838, 142),
         title_font_name,
-        max_font_size=46,
-        min_font_size=24,
+        max_font_size=47,
+        min_font_size=26,
         fill=(255, 255, 255),
         is_bold=True,
         custom_font_paths=custom_paths,
-        valign="center"
+        valign="center",
+        max_lines=1
     )
 
     has_bottom_banner = bool(str(slide_data.get("bottom_summary", "")).strip())
-    content_bottom_y = 964 if has_bottom_banner else 994
+    content_bottom_y = 960 if has_bottom_banner else 994
 
-    # 5-A) 분기 HACCP 전용 6열 비대칭 CCP_MATRIX 레이아웃 (개선조치 와이드 배정 + 행 높이 비례 배분)
+    # 5-A) 분기 HACCP 전용 6열 비대칭 CCP_MATRIX 레이아웃 (6개 열 전체 실제 줄바꿈 기반 행 높이 정밀 배분)
     if layout == "CCP_MATRIX" and slide_data.get("table_headers") and slide_data.get("table_rows"):
         headers = slide_data["table_headers"]
         rows = slide_data["table_rows"]
@@ -2170,10 +2329,10 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
             draw_autofit_textbox(
                 draw,
                 str(h_text),
-                (cx1 + 10, table_y1 + 8, cx2 - 10, table_y1 + th_h - 8),
+                (cx1 + 8, table_y1 + 8, cx2 - 8, table_y1 + th_h - 8),
                 title_font_name,
-                max_font_size=25,
-                min_font_size=14,
+                max_font_size=26,
+                min_font_size=15,
                 fill=(255, 255, 255),
                 is_bold=True,
                 custom_font_paths=custom_paths,
@@ -2182,24 +2341,52 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
             )
 
         avail_h = table_y2 - (table_y1 + th_h)
+        f_probe = load_pil_font(body_font_name, 22, is_bold=False, custom_font_paths=custom_paths)
         row_weights = []
         for r_data in rows:
-            act_txt = str(r_data[5]) if len(r_data) > 5 else ""
-            lim_txt = str(r_data[3]) if len(r_data) > 3 else ""
-            est_lines = max(
-                3,
-                sum(max(1, len(ln) // 34 + 1) for ln in act_txt.split("\n")),
-                sum(max(1, len(ln) // 16 + 1) for ln in lim_txt.split("\n"))
-            )
-            row_weights.append(float(est_lines))
+            max_col_lines = 2
+            for c_i in range(len(headers)):
+                c_txt = str(r_data[c_i]).strip() if c_i < len(r_data) else ""
+                if not c_txt:
+                    continue
+                cw_avail = max(40, (col_edges[c_i + 1] - col_edges[c_i]) - 28)
+                wrapped_cnt = len(wrap_text_by_pixel(c_txt, f_probe, cw_avail, draw))
+                max_col_lines = max(max_col_lines, wrapped_cnt)
+            row_weights.append(float(max_col_lines + 1.0))
 
         w_sum = sum(row_weights) if sum(row_weights) > 0 else len(rows)
-        min_rh = min(135, avail_h // max(1, len(rows)))
+        min_rh = min(130, avail_h // max(1, len(rows)))
         raw_heights = [max(min_rh, int(avail_h * (w / w_sum))) for w in row_weights]
         h_diff = avail_h - sum(raw_heights)
         if raw_heights:
             largest_i = max(range(len(raw_heights)), key=lambda k: raw_heights[k])
-            raw_heights[largest_i] = max(60, raw_heights[largest_i] + h_diff)
+            raw_heights[largest_i] = max(70, raw_heights[largest_i] + h_diff)
+
+        # 동일 표 내 텍스트 열(2~5열) 폰트 통일성 확보
+        detail_best_sizes = []
+        probe_ry = table_y1 + th_h
+        for r_i, r_data in enumerate(rows):
+            ry1_p = probe_ry
+            ry2_p = table_y2 if r_i == len(rows) - 1 else (ry1_p + raw_heights[r_i])
+            probe_ry = ry2_p
+            for c_i in range(2, len(headers)):
+                c_txt = str(r_data[c_i]).strip() if c_i < len(r_data) else ""
+                if c_txt:
+                    cx1_p, cx2_p = col_edges[c_i], col_edges[c_i + 1]
+                    sz_c, _ = compute_best_font_size(
+                        draw,
+                        c_txt,
+                        (cx1_p + 15, ry1_p + 10, cx2_p - 15, ry2_p - 10),
+                        title_font_name if c_i == 3 else body_font_name,
+                        max_font_size=25,
+                        min_font_size=12,
+                        is_bold=(c_i == 3),
+                        custom_font_paths=custom_paths,
+                        line_spacing_ratio=0.28
+                    )
+                    detail_best_sizes.append(sz_c)
+        unified_tbl_max = min(detail_best_sizes) + 2 if detail_best_sizes else 24
+        unified_tbl_max = max(18, min(25, unified_tbl_max))
 
         cur_ry = table_y1 + th_h
         for r_i, r_data in enumerate(rows):
@@ -2238,13 +2425,14 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                     c_align = "center"
 
                 draw.rectangle([(cx1, ry1), (cx2, ry2)], fill=cell_bg, outline=card_border_col, width=2)
-                pad_x = 12 if c_i in (0, 1) else 16
+                pad_x = 10 if c_i in (0, 1) else 15
+                target_max_sz = 26 if c_i in (0, 1) else unified_tbl_max
                 draw_autofit_textbox(
                     draw,
                     cell_txt,
                     (cx1 + pad_x, ry1 + 10, cx2 - pad_x, ry2 - 10),
                     title_font_name if is_b else body_font_name,
-                    max_font_size=25 if c_i in (0, 1) else (23 if c_i < 5 else 22),
+                    max_font_size=target_max_sz,
                     min_font_size=11,
                     fill=cell_fg,
                     is_bold=is_b,
@@ -2271,17 +2459,40 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                 str(h_text),
                 (cx1 + 18, table_y1 + 10, cx2 - 18, table_y1 + th_h - 10),
                 title_font_name,
-                max_font_size=28,
-                min_font_size=15,
+                max_font_size=29,
+                min_font_size=16,
                 fill=(255, 255, 255),
                 is_bold=True,
                 custom_font_paths=custom_paths,
+                align="center" if c_i == 0 else "left",
                 valign="center"
             )
 
         row_cnt = max(1, len(rows))
         avail_h = table_y2 - (table_y1 + th_h)
         row_h = avail_h // row_cnt
+
+        cell_sizes = []
+        for r_i, r_data in enumerate(rows):
+            ry1_p = table_y1 + th_h + r_i * row_h
+            ry2_p = table_y2 if r_i == row_cnt - 1 else (ry1_p + row_h)
+            for c_i in range(1, col_cnt):
+                cell_txt = str(r_data[c_i]).strip() if c_i < len(r_data) else ""
+                if cell_txt:
+                    cx1_p = table_x1 + c_i * col_w
+                    cx2_p = table_x2 if c_i == col_cnt - 1 else (cx1_p + col_w)
+                    sz_p, _ = compute_best_font_size(
+                        draw,
+                        cell_txt,
+                        (cx1_p + 18, ry1_p + 10, cx2_p - 18, ry2_p - 10),
+                        body_font_name,
+                        max_font_size=28,
+                        min_font_size=13,
+                        custom_font_paths=custom_paths
+                    )
+                    cell_sizes.append(sz_p)
+        unified_cell_sz = min(cell_sizes) if cell_sizes else 27
+
         for r_i, r_data in enumerate(rows):
             ry1 = table_y1 + th_h + r_i * row_h
             ry2 = table_y2 if r_i == row_cnt - 1 else (ry1 + row_h)
@@ -2296,17 +2507,19 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                     cell_txt,
                     (cx1 + 18, ry1 + 10, cx2 - 18, ry2 - 10),
                     title_font_name if c_i == 0 else body_font_name,
-                    max_font_size=27 if c_i == 0 else 25,
+                    max_font_size=28 if c_i == 0 else unified_cell_sz,
                     min_font_size=12,
                     fill=text_main_col if c_i == 0 else text_sub_col,
                     is_bold=(c_i == 0),
                     custom_font_paths=custom_paths,
+                    align="center" if c_i == 0 else "left",
                     valign="center"
                 )
 
     elif layout == "SPLIT_VISUAL" or slide_data.get("visual_bytes"):
         vx1, vy1, vx2, vy2 = 65, 178, 915, content_bottom_y
-        draw.rounded_rectangle([(vx1, vy1), (vx2, vy2)], radius=18, fill=card_bg_col, outline=card_border_col, width=4)
+        draw.rounded_rectangle([(vx1 + 4, vy1 + 5), (vx2 + 4, vy2 + 5)], radius=18, fill=(212, 222, 235) if is_light else (4, 9, 18))
+        draw.rounded_rectangle([(vx1, vy1), (vx2, vy2)], radius=18, fill=card_bg_col)
 
         v_bytes = slide_data.get("visual_bytes")
         if not v_bytes:
@@ -2319,6 +2532,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
             (vx1 + inner_pad, vy1 + inner_pad, vx2 - inner_pad, vy2 - inner_pad),
             bg_color=(238, 244, 252) if is_light else (13, 25, 43)
         )
+        draw.rounded_rectangle([(vx1, vy1), (vx2, vy2)], radius=18, fill=None, outline=card_border_col, width=4)
 
         cards = slide_data.get("cards", [])
         if not cards:
@@ -2328,44 +2542,94 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         gap = 22
         total_cards_h = content_bottom_y - 178
         card_h = (total_cards_h - gap * (max(1, c_cnt) - 1)) // max(1, c_cnt)
+        hdr_band_h = 70 if c_cnt <= 2 else 62
+
+        # 우측 카드들 간 소제목 & 본문 폰트 크기 통일 계산
+        split_hdr_sizes = []
+        split_body_sizes = []
+        for i, c_item in enumerate(cards[:c_cnt]):
+            cy1_p = 178 + i * (card_h + gap)
+            cy2_p = cy1_p + card_h
+            h_str = str(c_item.get("header", f"핵심 기준 {i+1}")).strip()
+            m_str = str(c_item.get("metric", "")).strip()
+            has_m = not _is_redundant_metric(h_str, m_str)
+            h_right_p = (rx2 - 250) if has_m else (rx2 - 26)
+            hsz, _ = compute_best_font_size(
+                draw,
+                h_str,
+                (rx1 + 36, cy1_p + 10, max(rx1 + 220, h_right_p), cy1_p + hdr_band_h - 8),
+                title_font_name,
+                max_font_size=31,
+                min_font_size=20,
+                is_bold=True,
+                custom_font_paths=custom_paths
+            )
+            split_hdr_sizes.append(hsz)
+
+            bsz, _ = compute_best_font_size(
+                draw,
+                c_item.get("body", ""),
+                (rx1 + 36, cy1_p + hdr_band_h + 14, rx2 - 28, cy2_p - 16),
+                body_font_name,
+                max_font_size=29 if c_cnt <= 2 else 27,
+                min_font_size=14,
+                custom_font_paths=custom_paths,
+                line_spacing_ratio=0.34
+            )
+            split_body_sizes.append(bsz)
+
+        uni_hdr_sizes = unify_sibling_font_sizes(split_hdr_sizes, max_spread=2)
+        uni_body_sizes = unify_sibling_font_sizes(split_body_sizes, max_spread=2)
+
         for i, c_item in enumerate(cards[:c_cnt]):
             cy1 = 178 + i * (card_h + gap)
             cy2 = cy1 + card_h
-            draw.rounded_rectangle([(rx1, cy1), (rx2, cy2)], radius=16, fill=card_bg_col, outline=card_border_col, width=3)
-            draw.rectangle([(rx1, cy1), (rx1 + 18, cy2)], fill=card_border_col)
 
-            header_str = c_item.get("header", f"핵심 기준 {i+1}")
+            draw.rounded_rectangle([(rx1 + 4, cy1 + 5), (rx2 + 4, cy2 + 5)], radius=16, fill=(212, 222, 235) if is_light else (4, 9, 18))
+            draw.rounded_rectangle([(rx1, cy1), (rx2, cy2)], radius=16, fill=card_bg_col)
+            hdr_strip_col = (239, 246, 255) if is_light else (22, 42, 72)
+            draw.rounded_rectangle([(rx1, cy1), (rx2, cy1 + hdr_band_h)], radius=16, fill=hdr_strip_col)
+            draw.rectangle([(rx1, cy1 + hdr_band_h - 16), (rx2, cy1 + hdr_band_h)], fill=hdr_strip_col)
+            draw.rectangle([(rx1, cy1 + 12), (rx1 + 16, cy2 - 12)], fill=card_border_col)
+            draw.line([(rx1 + 16, cy1 + hdr_band_h), (rx2 - 2, cy1 + hdr_band_h)], fill=(191, 219, 254) if is_light else card_border_col, width=2)
+            draw.rounded_rectangle([(rx1, cy1), (rx2, cy2)], radius=16, fill=None, outline=card_border_col, width=3)
+
+            header_str = str(c_item.get("header", f"핵심 기준 {i+1}")).strip()
             metric_str = str(c_item.get("metric", "")).strip()
             header_right_x = rx2 - 24
 
-            if metric_str:
-                f_badge_m = load_pil_font(title_font_name, 25, is_bold=True, custom_font_paths=custom_paths)
+            if not _is_redundant_metric(header_str, metric_str):
+                f_badge_m = load_pil_font(title_font_name, 23, is_bold=True, custom_font_paths=custom_paths)
                 m_bb = draw.textbbox((0, 0), metric_str, font=f_badge_m)
-                mw = min(290, (m_bb[2] - m_bb[0]))
-                bx_left = rx2 - mw - 52
-                draw.rounded_rectangle([(bx_left, cy1 + 14), (rx2 - 20, cy1 + 60)], radius=8, fill=(254, 226, 226) if is_light else (127, 29, 29))
+                mw = min(230, max(110, (m_bb[2] - m_bb[0]) + 28))
+                bx_left = rx2 - mw - 22
+                pill_bg = (254, 226, 226) if is_light else (6, 95, 70)
+                pill_fg = (185, 28, 28) if is_light else (167, 243, 208)
+                pill_bd = (248, 113, 113) if is_light else (16, 185, 129)
+                draw.rounded_rectangle([(bx_left, cy1 + 13), (rx2 - 20, cy1 + hdr_band_h - 13)], radius=10, fill=pill_bg, outline=pill_bd, width=2)
                 draw_autofit_textbox(
                     draw,
                     metric_str,
-                    (bx_left + 12, cy1 + 17, rx2 - 32, cy1 + 57),
+                    (bx_left + 10, cy1 + 15, rx2 - 30, cy1 + hdr_band_h - 15),
                     title_font_name,
-                    max_font_size=25,
+                    max_font_size=23,
                     min_font_size=14,
-                    fill=(220, 38, 38) if is_light else (254, 202, 202),
+                    fill=pill_fg,
                     is_bold=True,
                     custom_font_paths=custom_paths,
                     align="center",
-                    valign="center"
+                    valign="center",
+                    max_lines=1
                 )
                 header_right_x = bx_left - 14
 
             draw_autofit_textbox(
                 draw,
                 header_str,
-                (rx1 + 36, cy1 + 14, max(rx1 + 180, header_right_x), cy1 + 64),
+                (rx1 + 34, cy1 + 8, max(rx1 + 220, header_right_x), cy1 + hdr_band_h - 8),
                 title_font_name,
-                max_font_size=29,
-                min_font_size=16,
+                max_font_size=uni_hdr_sizes[i],
+                min_font_size=18,
                 fill=card_border_col if is_light else (52, 211, 153),
                 is_bold=True,
                 custom_font_paths=custom_paths,
@@ -2375,15 +2639,15 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
             draw_autofit_textbox(
                 draw,
                 c_item.get("body", ""),
-                (rx1 + 36, cy1 + 70, rx2 - 26, cy2 - 16),
+                (rx1 + 36, cy1 + hdr_band_h + 12, rx2 - 28, cy2 - 14),
                 body_font_name,
-                max_font_size=25,
-                min_font_size=12,
+                max_font_size=uni_body_sizes[i],
+                min_font_size=13,
                 fill=text_sub_col,
                 is_bold=False,
                 custom_font_paths=custom_paths,
-                valign="top",
-                line_spacing_ratio=0.30
+                valign="center",
+                line_spacing_ratio=0.34
             )
 
     else:
@@ -2401,18 +2665,79 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                 (65, mid_y + 12, 940, content_bottom_y),
                 (980, mid_y + 12, 1855, content_bottom_y)
             ]
+            hdr_h_2x2 = 70
+
+            hdr_sizes_2x2, body_sizes_2x2, body_ths_2x2 = [], [], []
             for i in range(4):
                 gx1, gy1, gx2, gy2 = grid_coords[i]
                 c_item = cards[i]
-                draw.rounded_rectangle([(gx1, gy1), (gx2, gy2)], radius=18, fill=card_bg_col, outline=card_border_col, width=3)
-                draw.rectangle([(gx1, gy1), (gx2, gy1 + 66)], fill=header_bg)
+                hsz, _ = compute_best_font_size(
+                    draw,
+                    c_item.get("header", ""),
+                    (gx1 + 26, gy1 + 10, gx2 - 26, gy1 + hdr_h_2x2 - 10),
+                    title_font_name,
+                    max_font_size=31,
+                    min_font_size=18,
+                    is_bold=True,
+                    custom_font_paths=custom_paths,
+                    max_lines=1
+                )
+                bsz, bth = compute_best_font_size(
+                    draw,
+                    c_item.get("body", ""),
+                    (gx1 + 30, gy1 + hdr_h_2x2 + 16, gx2 - 28, gy2 - 16),
+                    body_font_name,
+                    max_font_size=30,
+                    min_font_size=14,
+                    custom_font_paths=custom_paths,
+                    line_spacing_ratio=0.38
+                )
+                hdr_sizes_2x2.append(hsz)
+                body_sizes_2x2.append(bsz)
+                body_ths_2x2.append(bth)
+
+            uni_hdr_2x2 = unify_sibling_font_sizes(hdr_sizes_2x2, max_spread=2)
+            uni_body_2x2 = unify_sibling_font_sizes(body_sizes_2x2, max_spread=2)
+
+            # 통일된 폰트 크기 기준으로 상단 시작 여백을 균형 있게 배치 (첫 줄 수평 정렬 유지 + 하단 빈 공간 해소)
+            re_ths = []
+            for i in range(4):
+                gx1, gy1, gx2, gy2 = grid_coords[i]
+                _, r_th = compute_best_font_size(
+                    draw,
+                    cards[i].get("body", ""),
+                    (gx1 + 30, gy1 + hdr_h_2x2 + 16, gx2 - 28, gy2 - 16),
+                    body_font_name,
+                    max_font_size=uni_body_2x2[i],
+                    min_font_size=uni_body_2x2[i],
+                    custom_font_paths=custom_paths,
+                    line_spacing_ratio=0.38
+                )
+                re_ths.append(r_th)
+            avail_2x2_h = (grid_coords[0][3] - 16) - (grid_coords[0][1] + hdr_h_2x2 + 16)
+            shared_top_pad = max(16, min(46, (avail_2x2_h - max(re_ths)) // 2))
+
+            for i in range(4):
+                gx1, gy1, gx2, gy2 = grid_coords[i]
+                c_item = cards[i]
+                draw_card_frame_with_header(
+                    draw,
+                    (gx1, gy1, gx2, gy2),
+                    hdr_h_2x2,
+                    card_bg_col,
+                    card_header_bg,
+                    card_border_col,
+                    border_w=3,
+                    radius=18,
+                    is_light=is_light
+                )
                 draw_autofit_textbox(
                     draw,
                     c_item.get("header", ""),
-                    (gx1 + 26, gy1 + 10, gx2 - 26, gy1 + 58),
+                    (gx1 + 26, gy1 + 10, gx2 - 26, gy1 + hdr_h_2x2 - 10),
                     title_font_name,
-                    max_font_size=29,
-                    min_font_size=16,
+                    max_font_size=uni_hdr_2x2[i],
+                    min_font_size=17,
                     fill=(255, 255, 255),
                     is_bold=True,
                     custom_font_paths=custom_paths,
@@ -2421,69 +2746,144 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
                 draw_autofit_textbox(
                     draw,
                     c_item.get("body", ""),
-                    (gx1 + 28, gy1 + 78, gx2 - 26, gy2 - 16),
+                    (gx1 + 30, gy1 + hdr_h_2x2 + shared_top_pad, gx2 - 28, gy2 - 16),
                     body_font_name,
-                    max_font_size=25,
-                    min_font_size=12,
+                    max_font_size=uni_body_2x2[i],
+                    min_font_size=13,
                     fill=text_sub_col,
                     is_bold=False,
                     custom_font_paths=custom_paths,
                     valign="top",
-                    line_spacing_ratio=0.30
+                    line_spacing_ratio=0.38
                 )
         else:
             total_w = 1790
             gap = 28
             card_w = (total_w - gap * (max(1, c_cnt) - 1)) // max(1, c_cnt)
+            cy1, cy2 = 178, content_bottom_y
+            hdr_h_col = 84
+
+            # 슬라이드 내 유효한 강조 뱃지(중복 제외) 존재 여부 확인
+            any_valid_metric = any(
+                not _is_redundant_metric(c.get("header", ""), c.get("metric", ""))
+                for c in cards[:c_cnt]
+            )
+            body_start_base = (cy1 + hdr_h_col + 114) if any_valid_metric else (cy1 + hdr_h_col + 24)
+
+            col_hdr_sizes, col_body_sizes = [], []
+            target_col_max = 31 if c_cnt <= 2 else (29 if c_cnt == 3 else 26)
+            for i, c_item in enumerate(cards[:c_cnt]):
+                cx1_p = 65 + i * (card_w + gap)
+                cx2_p = cx1_p + card_w
+                hsz, _ = compute_best_font_size(
+                    draw,
+                    c_item.get("header", f"STEP {i+1}"),
+                    (cx1_p + 22, cy1 + 12, cx2_p - 22, cy1 + hdr_h_col - 12),
+                    title_font_name,
+                    max_font_size=32 if c_cnt <= 2 else 29,
+                    min_font_size=17,
+                    is_bold=True,
+                    custom_font_paths=custom_paths
+                )
+                bsz, _ = compute_best_font_size(
+                    draw,
+                    c_item.get("body", ""),
+                    (cx1_p + 28, body_start_base, cx2_p - 26, cy2 - 20),
+                    body_font_name,
+                    max_font_size=target_col_max,
+                    min_font_size=13,
+                    custom_font_paths=custom_paths,
+                    line_spacing_ratio=0.38
+                )
+                col_hdr_sizes.append(hsz)
+                col_body_sizes.append(bsz)
+
+            uni_col_hdr = unify_sibling_font_sizes(col_hdr_sizes, max_spread=2)
+            uni_col_body = unify_sibling_font_sizes(col_body_sizes, max_spread=2)
+
+            col_ths = []
+            for i, c_item in enumerate(cards[:c_cnt]):
+                cx1_p = 65 + i * (card_w + gap)
+                cx2_p = cx1_p + card_w
+                _, r_th = compute_best_font_size(
+                    draw,
+                    c_item.get("body", ""),
+                    (cx1_p + 28, body_start_base, cx2_p - 26, cy2 - 20),
+                    body_font_name,
+                    max_font_size=uni_col_body[i],
+                    min_font_size=uni_col_body[i],
+                    custom_font_paths=custom_paths,
+                    line_spacing_ratio=0.38
+                )
+                col_ths.append(r_th)
+            avail_col_h = (cy2 - 20) - body_start_base
+            shared_col_pad = max(12, min(54, (avail_col_h - max(col_ths)) // 3))
+
             for i, c_item in enumerate(cards[:c_cnt]):
                 cx1 = 65 + i * (card_w + gap)
                 cx2 = cx1 + card_w
-                cy1, cy2 = 178, content_bottom_y
-                draw.rounded_rectangle([(cx1, cy1), (cx2, cy2)], radius=18, fill=card_bg_col, outline=card_border_col, width=4)
-                draw.rectangle([(cx1, cy1), (cx2, cy1 + 84)], fill=header_bg)
+                draw_card_frame_with_header(
+                    draw,
+                    (cx1, cy1, cx2, cy2),
+                    hdr_h_col,
+                    card_bg_col,
+                    card_header_bg,
+                    card_border_col,
+                    border_w=4,
+                    radius=18,
+                    is_light=is_light
+                )
+
+                header_str = str(c_item.get("header", f"STEP {i+1}")).strip()
+                metric_str = str(c_item.get("metric", "")).strip()
                 draw_autofit_textbox(
                     draw,
-                    c_item.get("header", f"STEP {i+1}"),
-                    (cx1 + 20, cy1 + 10, cx2 - 20, cy1 + 76),
+                    header_str,
+                    (cx1 + 22, cy1 + 12, cx2 - 22, cy1 + hdr_h_col - 12),
                     title_font_name,
-                    max_font_size=29,
-                    min_font_size=15,
+                    max_font_size=uni_col_hdr[i],
+                    min_font_size=16,
                     fill=(255, 255, 255),
                     is_bold=True,
                     custom_font_paths=custom_paths,
+                    align="center" if c_cnt >= 3 else "left",
                     valign="center"
                 )
 
-                body_top_y = cy1 + 104
-                metric_str = str(c_item.get("metric", "")).strip()
-                if metric_str:
+                if any_valid_metric and not _is_redundant_metric(header_str, metric_str):
+                    is_toc = (layout == "TOC_STEP")
+                    m_bg = ((239, 246, 255) if is_toc else (254, 242, 242)) if is_light else ((12, 54, 62) if is_toc else (58, 22, 34))
+                    m_bd = ((59, 130, 246) if is_toc else (248, 113, 113)) if is_light else ((16, 185, 129) if is_toc else (248, 113, 113))
+                    m_fg = ((30, 64, 175) if is_toc else (220, 38, 38)) if is_light else ((110, 231, 183) if is_toc else (252, 165, 165))
+                    mx1, my1, mx2, my2 = cx1 + 26, cy1 + hdr_h_col + 18, cx2 - 26, cy1 + hdr_h_col + 92
+                    draw.rounded_rectangle([(mx1, my1), (mx2, my2)], radius=12, fill=m_bg, outline=m_bd, width=2)
                     draw_autofit_textbox(
                         draw,
                         metric_str,
-                        (cx1 + 24, cy1 + 98, cx2 - 24, cy1 + 220),
+                        (mx1 + 16, my1 + 8, mx2 - 16, my2 - 8),
                         title_font_name,
-                        max_font_size=56,
-                        min_font_size=22,
-                        fill=(239, 68, 68),
+                        max_font_size=36 if c_cnt <= 3 else 30,
+                        min_font_size=18,
+                        fill=m_fg,
                         is_bold=True,
                         custom_font_paths=custom_paths,
-                        valign="center"
+                        align="center",
+                        valign="center",
+                        max_lines=1
                     )
-                    draw.line([(cx1 + 24, cy1 + 232), (cx2 - 24, cy1 + 232)], fill=card_border_col, width=3)
-                    body_top_y = cy1 + 250
 
                 draw_autofit_textbox(
                     draw,
                     c_item.get("body", ""),
-                    (cx1 + 24, body_top_y, cx2 - 22, cy2 - 18),
+                    (cx1 + 28, body_start_base + shared_col_pad, cx2 - 26, cy2 - 20),
                     body_font_name,
-                    max_font_size=25,
-                    min_font_size=12,
+                    max_font_size=uni_col_body[i],
+                    min_font_size=13,
                     fill=text_sub_col,
                     is_bold=False,
                     custom_font_paths=custom_paths,
                     valign="top",
-                    line_spacing_ratio=0.30
+                    line_spacing_ratio=0.38
                 )
 
     bottom_banner = str(slide_data.get("bottom_summary", "")).strip()
@@ -2491,7 +2891,7 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         b_prefix = str(slide_data.get("banner_prefix", "핵심 원칙")).strip()
         full_banner_txt = f"{b_prefix}: {bottom_banner}" if b_prefix else bottom_banner
         draw.rounded_rectangle(
-            [(65, 978), (1685, 1064)],
+            [(65, 976), (1685, 1064)],
             radius=12,
             fill=(254, 242, 242) if is_light else (6, 78, 59),
             outline=(239, 68, 68) if is_light else (16, 185, 129),
@@ -2500,18 +2900,18 @@ def create_slide_image_hd(slide_data, slide_idx, total_slides, output_path, font
         draw_autofit_textbox(
             draw,
             full_banner_txt,
-            (90, 984, 1665, 1058),
+            (90, 982, 1665, 1058),
             body_font_name,
-            max_font_size=25,
-            min_font_size=13,
+            max_font_size=27,
+            min_font_size=14,
             fill=(185, 28, 28) if is_light else (255, 255, 255),
             is_bold=False,
             custom_font_paths=custom_paths,
             valign="center",
-            line_spacing_ratio=0.22
+            line_spacing_ratio=0.24
         )
 
-    draw.text((width - 205, height - 50), f"Page {slide_idx + 1} / {total_slides}", font=f_small, fill=text_sub_col)
+    draw.text((width - 205, height - 54), f"Page {slide_idx + 1} / {total_slides}", font=f_small, fill=text_sub_col)
     img.save(output_path, quality=95)
     return output_path
 # ==========================================
@@ -2582,7 +2982,7 @@ def build_fixed_event_slide(month_int, rank1, rank2, rank3, prize_amount="10,000
     }
 
 def build_haccp_cover_and_toc_slides(edu_period_str, main_title, part1_topic, active_team_count, dialogue_mode=True, has_intro_before=False):
-    """분기 HACCP·CCP 교육 전용 표지(COVER)와 2파트 목차(TOC_STEP) 슬라이드를 생성합니다."""
+    """분기 HACCP·CCP 교육 전용 표지(COVER)와 중복 없는 깔끔한 2파트 목차(TOC_STEP) 슬라이드를 생성합니다."""
     opening_prefix = "" if has_intro_before else f"{MANDATORY_OPENING_LINE} "
     if dialogue_mode:
         cover_script = (
@@ -2590,7 +2990,7 @@ def build_haccp_cover_and_toc_slides(edu_period_str, main_title, part1_topic, ac
             f"파트너: 네, 반갑습니다! 오늘 교육은 크게 두 파트로 나누어 진행되는데요, 먼저 '{part1_topic}' 핵심 이론을 살펴본 뒤 각 부서별 CCP 한계기준과 이탈 시 즉각 조치 매뉴얼을 무결점 기준으로 점검해 보겠습니다!"
         )
         toc_script = (
-            f"진행자: 오늘 교육 목차를 한눈에 살펴보겠습니다. PART 1에서는 '{part1_topic}'를 주제로 핵심 원리와 현장 적용 포인트를 알아보고요.\n"
+            f"진행자: 오늘 교육 목차를 한눈에 살펴보겠습니다. PART 1에서는 '{part1_topic}'를 주제로 핵심 원리와 현장 관리 포인트를 알아보고요.\n"
             f"파트너: 이어지는 PART 2에서는 아산공장 총 {active_team_count}개 팀·품목의 CCP 모니터링 담당자분들이 반드시 숙지하셔야 할 한계기준과 이상 발생 시 즉각 조치 절차를 팀별로 꼼꼼히 짚어드리겠습니다."
         )
     else:
@@ -2627,14 +3027,14 @@ def build_haccp_cover_and_toc_slides(edu_period_str, main_title, part1_topic, ac
             {
                 "header": "PART 01. HACCP 핵심 이론 및 기준",
                 "sub": "",
-                "metric": "PART 01",
-                "body": f"- 이번 분기 핵심 테마: {part1_topic}\n- 식품안전관리인증기준(HACCP)의 핵심 원리 및 현장 관리 포인트 이해"
+                "metric": "핵심 이론 및 원칙",
+                "body": f"- 이번 분기 핵심 테마: {part1_topic}\n- 식품안전관리인증기준(HACCP)의 사전 예방 원리 및 현장 관리 포인트 이해"
             },
             {
                 "header": "PART 02. CCP 모니터링 담당자 교육",
                 "sub": "",
-                "metric": f"총 {active_team_count}개 팀·품목",
-                "body": "- 부서·품목별 중요관리점(CCP) 위해요소 및 한계기준(CL) 숙지\n- 모니터링 주기·방법 및 한계기준 이탈 시 즉각 개선조치 매뉴얼"
+                "metric": f"총 {active_team_count}개 팀·품목 매뉴얼",
+                "body": "- 부서·품목별 중요관리점(CCP) 위해요소 및 한계기준(CL) 정확 숙지\n- 정시 모니터링 주기·방법 및 한계기준 이탈 시 즉각 개선조치 절차"
             }
         ],
         "table_headers": [],
@@ -2646,7 +3046,7 @@ def build_haccp_cover_and_toc_slides(edu_period_str, main_title, part1_topic, ac
     return [cover_slide, toc_slide]
 
 def build_haccp_closing_slide(edu_period_str, active_team_count, dialogue_mode=True):
-    """이벤트 페이지가 생략되는 분기 HACCP 교육에서 마무리를 깔끔하게 맺어주는 핵심 수칙 요약 슬라이드입니다."""
+    """분기 HACCP 교육을 깔끔하게 마무리하는 4대 무결점 행동 수칙 요약 슬라이드입니다."""
     if dialogue_mode:
         sc = (
             f"진행자: 자, 이렇게 해서 {edu_period_str} 정기 HACCP 이론부터 총 {active_team_count}개 팀·품목의 CCP 모니터링 및 개선조치 매뉴얼까지 모두 확인해 보았습니다.\n"
@@ -2758,9 +3158,10 @@ def generate_ai_storyboard(topic, edu_year_num, edu_month_str, body_slide_count,
 
     [시각화 및 레이아웃("layout") 배정 핵심 규칙]:
 1. "COVER": 표지 슬라이드의 `subtitle`에는 `{edu_ym_full} 연세유업 아산공장 정기 위생교육` 형태로 정확한 연도({edu_year_num}년)를 기입하고, 우측에 들어갈 대표 3D 위생 도면 영문 프롬프트("visual_prompt")를 반드시 작성하십시오.
-2. "TOC_STEP": 3~5단계 전체 교육 목차 카드.
+2. "TOC_STEP": 3~4단계 전체 교육 목차 카드. (※ 각 목차 카드의 `header`는 `"STEP 01. 영역 제목"` 형태로 간결하게 적고, `metric` 필드는 `header`와 중복되지 않는 핵심 요약 키워드 1개를 적거나 비워두십시오. 절대 `header`와 똑같은 단어를 `metric`에 중복 기입하지 마십시오!)
 3. 본론 슬라이드({body_slide_count}장) 중 **최소 70% 이상을 반드시 "SPLIT_VISUAL" 레이아웃으로 배정**하십시오!
-  - 카드 본문("body")과 하단 요약("bottom_summary")은 도중에 끊기지 않도록 **끝맺음이 명확하고 완결된 문장(또는 완결된 개조식 구문)**으로 작성하며, 줄머리 기호는 폰트 깨짐이 없는 하이픈(`- `)만 사용하십시오 (`•`, `□` 사용 금지).
+  - 각 카드 소제목("header")은 한 줄에 깔끔하게 들어오도록 **18자 이내**로 명확히 작성하고, 강조 뱃지("metric")는 **10자 이내의 핵심 수치 또는 핵심 키워드**만 기입하십시오 (`header`와 중복 단어 금지).
+  - 카드 본문("body")과 하단 요약("bottom_summary")은 도중에 끊기지 않도록 **끝맺음이 명확하고 완결된 문장(또는 완결된 개조식 구문 2~3줄)**으로 균형 있게 작성하며, 줄머리 기호는 폰트 깨짐이 없는 하이픈(`- `)만 사용하십시오 (`•`, `□` 사용 금지).
   - "visual_prompt": 해당 슬라이드의 우측 카드("cards")에 적힌 설비·행동·위생 수칙이 하나의 3D 아이소메트릭 도면 안에 직관적으로 묘사되도록 구체적인 영문 프롬프트를 작성하고, `"strictly no text or letters"`를 포함하십시오.
   - "CARDS_3COL": 핵심 수치 비교가 필요한 1~2장에 사용 ("metric" 필드에 짧은 강조 수치 기입).
   - "TABLE_MATRIX": 기준표나 구역 비교 등 표가 필요한 1~2장에 사용 ("table_headers", "table_rows" 필수 작성).
@@ -2783,7 +3184,7 @@ def generate_ai_storyboard(topic, edu_year_num, edu_month_str, body_slide_count,
         "subtitle": "",
         "content": "",
         "cards": [
-          {{"header": "위생적 배치 및 오염 방지 설비", "sub": "", "metric": "벽·바닥 이격", "body": "- 세척·소독이 용이하도록 설비와 벽면, 바닥 사이에 충분한 작업 공간 및 이격 거리 확보\\n- 개방형 이송 라인 상부에는 이물 낙하 방지용 투명 아크릴 커버 설치"}},
+          {{"header": "위생적 배치 및 오염 방지", "sub": "", "metric": "벽·바닥 이격", "body": "- 세척·소독이 용이하도록 설비와 벽면, 바닥 사이에 충분한 작업 공간 및 이격 거리 확보\\n- 개방형 이송 라인 상부에는 이물 낙하 방지용 투명 아크릴 커버 설치"}},
           {{"header": "예방보전 및 유휴설비 관리", "sub": "", "metric": "보호커버 랩핑", "body": "- 정기 점검표 기반 마모 부품, 가스켓, 볼트·너트 조임 상태 주기적 점검\\n- 장기 미사용 유휴설비는 세척·소독 후 보호 랩핑 처리 및 식별표 부착"}}
         ],
         "table_headers": [],
@@ -2878,9 +3279,10 @@ def generate_haccp_part1_slides(
     [PART 1 핵심 주제]: {part1_topic}
     {source_policy}
 
-    [레이아웃 구성 규칙]:
+    [레이아웃 및 시각 통일성 규칙]:
     - {part1_slide_count}장 중 최소 절반 이상은 `"SPLIT_VISUAL"` 레이아웃(좌측 3D 도면 `visual_prompt` 영문 작성 + 우측 핵심 카드 2~3개)으로 배정하고, 내용 성격에 따라 `"CARDS_3COL"`, `"TABLE_MATRIX"`, `"SELF_AUDIT_2X2"`를 조화롭게 사용하십시오.
-    - 카드 본문(`body`) 줄머리는 하이픈(`- `)만 사용하고, 문장이 도중에 끊기지 않도록 완결된 형태로 작성하십시오.
+    - 각 카드 소제목(`header`)은 **18자 이내**로 간결하게 작성하고, 강조 뱃지(`metric`)는 `header`와 중복되지 않는 **10자 이내의 핵심 키워드**만 적으십시오.
+    - 같은 슬라이드 내 카드들의 본문(`body`) 분량을 서로 비슷하게(카드당 완결된 개조식 2~3줄) 맞추고, 줄머리는 하이픈(`- `)만 사용하십시오.
     - `visual_prompt`에는 반드시 `"strictly no text or letters"`를 포함하십시오.
     - [성우 대본 규칙]: {spk_rule}
 
@@ -2919,7 +3321,6 @@ def generate_haccp_part1_slides(
     for attempt in range(3):
         try:
             current_cfg = gen_cfg
-            # 만약 웹 검색 도구 호출 중 일시적 호환 이슈 발생 시 마지막 재시도에서 안전하게 기본 설정 호출
             if attempt == 2 and use_web_search:
                 current_cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=65536)
             resp = client.models.generate_content(
@@ -3297,10 +3698,10 @@ def main():
     # --- 상단 헤더 배너 ---
     if is_haccp_mode:
         st.markdown("<h1>🛡️ 연세유업 AI 분기 HACCP·CCP 교육 스튜디오 <span style='font-size:0.45em; color:#0369a1;'>(PART 1 가변 이론 · PART 2 마스터 엑셀 직결)</span></h1>", unsafe_allow_html=True)
-        st.markdown(f"**PART 1 분기별 맞춤 HACCP 이론(선택형 최신 웹 검색 격리 지원)**과 **PART 2 팀·품목별 CCP 모니터링 6열 마스터 표(엑셀 100% 무결점 연동)**를 결합해 10~15분 교육 영상을 완성합니다.")
+        st.markdown("**PART 1 분기별 맞춤 HACCP 이론(선택형 최신 웹 검색 격리 지원)**과 **PART 2 팀·품목별 CCP 모니터링 6열 마스터 표(엑셀 100% 무결점 연동)**를 결합해 10~15분 교육 영상을 완성합니다.")
     else:
-        st.markdown("<h1>🧼 연세유업 AI 월간 위생교육 스튜디오 <span style='font-size:0.45em; color:#64748b;'>(연도·월 일치 · 남성 진행 고정 · 잘림 0% Auto-Fit)</span></h1>", unsafe_allow_html=True)
-        st.markdown(f"유료 Gemini API 단일 연결로 **`{MANDATORY_OPENING_LINE}` 남성 오프닝 고정**, **문장 잘림 없는 Auto-Fit 슬라이드**, **10~15분 법정 교육 시간 맞춤 대본**을 원클릭으로 제작합니다.")
+        st.markdown("<h1>🧼 연세유업 AI 월간 위생교육 스튜디오 <span style='font-size:0.45em; color:#64748b;'>(연도·월 일치 · 남성 진행 고정 · 통일형 스마트 폰트)</span></h1>", unsafe_allow_html=True)
+        st.markdown(f"유료 Gemini API 단일 연결로 **`{MANDATORY_OPENING_LINE}` 남성 오프닝 고정**, **테두리·받침 잘림 없는 통일형 스마트 폰트 슬라이드**, **10~15분 법정 교육 시간 맞춤 대본**을 원클릭으로 제작합니다.")
     st.markdown("<hr>", unsafe_allow_html=True)
 
     tab1_title = (
@@ -3850,7 +4251,6 @@ def main():
                     st.session_state["last_ccp_excel_sig"] = None
                     st.rerun()
 
-            # 빠른 신규 팀 / CCP 행 추가 도우미
             with st.expander("➕ 새 팀(신규 슬라이드) 또는 기존 팀 내 신규 CCP 행 빠르게 추가하기"):
                 cur_df_ref = st.session_state["ccp_master_df"]
                 existing_teams = list(dict.fromkeys([str(t).strip() for t in cur_df_ref["팀_품목명"].tolist() if str(t).strip()]))
@@ -3956,7 +4356,6 @@ def main():
                     p1_err = None
                     pre_log_haccp = ""
 
-                    # 1) 표지 + 목차 생성
                     header_slides = build_haccp_cover_and_toc_slides(
                         edu_period_str=h_period_label,
                         main_title=h_main_title,
@@ -3966,7 +4365,6 @@ def main():
                         has_intro_before=False
                     )
 
-                    # 2) PART 1 이론 슬라이드 준비
                     part1_slides = []
                     p1_ref_text_accum = p1_extra_txt
                     if "새 주제로 AI" in part1_mode:
@@ -4035,7 +4433,6 @@ def main():
                     if p1_err:
                         st.error(p1_err)
                     else:
-                        # 3) PART 2 팀별 CCP 마스터 표 슬라이드 직결 조립 (AI 왜곡 0%)
                         part2_slides = build_ccp_part2_slides_from_df(edited_ccp_df, dialogue_mode=gemini_dialogue)
 
                         all_haccp_slides = header_slides + part1_slides + part2_slides
@@ -4055,7 +4452,6 @@ def main():
                                 )
                             )
 
-                        # 4) 목표 시간(10~15분) 맞춤 대본 확장 (웹 검색 완전 차단 상태) + 3D 도면 병렬 렌더링
                         with st.spinner(f"2/3단계: 총 {len(all_haccp_slides)}장 슬라이드에 대해 목표 {h_target_mins}분 맞춤 무결점 대본 확장 및 3D 도면 생성 중..."):
                             ccp_text_dump = edited_ccp_df[edited_ccp_df["사용여부"].astype(str).str.upper() != "N"].to_string(index=False)
                             all_haccp_slides = expand_scripts_for_target_duration(
@@ -4113,7 +4509,6 @@ def main():
                         }
                         st.success(f"🎉 총 {len(all_haccp_slides)}장(PART 1 이론 + PART 2 {len(active_teams_list)}개 팀 CCP 매뉴얼) 생성 완료! (순수 대사 {pure_chars:,}자 · 예상 재생 시간 약 {est_min_done:.1f}분) [2번 탭]에서 확인하세요.")
 
-    # 현재 생성된 교육 메타 정보 동기화
     meta_now = st.session_state.get("active_edu_meta") or {}
     cur_period_label = meta_now.get("period_str", f"{today_dt.year}년 {today_dt.month}월")
     cur_ym_footer = meta_now.get("ym_footer", f"{today_dt.year}년 {today_dt.month:02d}월")
@@ -4174,7 +4569,6 @@ def main():
                                 )
                                 slide["bottom_summary"] = new_bsum
 
-                            # CCP_MATRIX 슬라이드일 경우 미리보기 탭에서도 셀 값을 즉시 미세 수정 가능
                             if slide.get("layout") == "CCP_MATRIX" and slide.get("table_headers") and slide.get("table_rows"):
                                 with st.expander("📝 이 슬라이드의 CCP 표 셀 문구 직접 수정"):
                                     t_df_local = pd.DataFrame(slide["table_rows"], columns=slide["table_headers"])
@@ -4216,7 +4610,7 @@ def main():
                         with col_p1:
                             preview_img_path = os.path.join(preview_dir, f"preview_{idx}.png")
                             create_slide_image_hd(slide, idx, total_s, preview_img_path, font_config, theme_mode, leader_photos=st.session_state["leader_photos"])
-                            st.image(preview_img_path, caption=f"슬라이드 {idx + 1} (1920x1080 고해상도 Auto-Fit 렌더링)", use_container_width=True)
+                            st.image(preview_img_path, caption=f"슬라이드 {idx + 1} (1920x1080 고해상도 통일형 스마트 폰트 렌더링)", use_container_width=True)
 
                         updated_slides.append(slide)
 
