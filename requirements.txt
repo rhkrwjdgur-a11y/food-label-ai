@@ -7,3 +7,5 @@ Pillow
 moviepy==1.0.3
 python-pptx
 PyMuPDF
+pandas
+openpyxl
