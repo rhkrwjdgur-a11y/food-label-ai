@@ -3509,7 +3509,7 @@ def expand_scripts_for_target_duration(
     return slides_data
 
 # ==========================================
-# [11-B] 정기 평가 문제(5문항) 자동 출제 & 소속 팀별 CCP 전용 검증 엔진
+# [11-B] 정기 평가 문제(5문항) & 분기별 4종 로테이션 + 20문항 문제은행 하이브리드 엔진
 # ==========================================
 QUIZ_STYLE_ANCHOR_EXAMPLES = """
 [연세유업 10월·11월 실제 기출 표본 — 문체·선지 길이·난이도·해설 톤 절대 기준]:
@@ -3528,6 +3528,53 @@ QUIZ_STYLE_ANCHOR_EXAMPLES = """
   정답: (4)
   해설: 설비 유지보수 시에는 오염을 방지하기 위해 반드시 식품용 윤활유만 지정하여 관리·사용해야 합니다. 작업이 급하다는 이유로 일반 공업용 윤활유를 임시 사용하는 것은 절대 허용되지 않습니다. (필수 의무 규정을 조건부 임시 허용으로 왜곡한 오답)
 """
+
+QUARTER_ROTATION_PROFILES = {
+    "1분기": {
+        "type_code": "Type A",
+        "title_tag": "1분기형 (Type A: 한계기준 및 정시 모니터링 주기·품목 구분 집중)",
+        "def_focus": "해당 팀 CCP 공정이 제어하는 핵심 위해요소(생물학적·물리적)의 종류와 사전 예방적 한계기준(CL) 관리 목적",
+        "mcq_focus": (
+            "1) 각 CCP 공정별 정확한 한계기준(온도·시간·여과망 메쉬·검출 감도·농도/전류/분사량) 및 품목·설비별 세부 기준 차이(내수 vs 수출, 카톤 vs 병 vs 호상, 테트라 vs 콤비 등)\n"
+            "2) 작업 시작 전·중·종료 후 정시 모니터링 주기 엄수 의무 (핑계형 오답: 직전 작업에서 이상이 없었거나 생산 시간이 짧을 때 시작/종료 점검 주기를 임의 생략 가능으로 왜곡)\n"
+            "3) [심화 1문항]: 유사 품목·설비 간 적용 한계기준 또는 모니터링 시점 조건을 서로 뒤바꾸어 정확히 숙지해야 풀 수 있는 구분 문항"
+        ),
+        "ans_pattern": [3, 1, 4, 2]
+    },
+    "2분기": {
+        "type_code": "Type B",
+        "title_tag": "2분기형 (Type B: 이탈 즉시 초동 조치 및 설비·센서 대응 집중)",
+        "def_focus": "한계기준 이탈 징후 발견 즉시 설비 통제와 원인 구분을 통해 오염 제품의 후속 공정 유입을 차단하는 초동 대응 원칙",
+        "mcq_focus": (
+            "1) 이탈 발생 순간의 즉각 초동 행동 (생산 중단, Flow diversion valve 정상 작동 확인, 표준온도계 재측정, 금속검출기 즉시 정지 등)\n"
+            "2) 설비 분해 정비·교체·감도 조정 및 재가동 전 필수 재CIP·장치 멸균 절차 (핑계형 오답: 온도가 잠시 떨어졌다 회복되었거나 납기가 급할 때 CIP/정비 없이 곧바로 생산 재개 가능으로 왜곡)\n"
+            "3) [심화 1문항]: '실제 온도/감도 이탈 시 조치'와 '자동온도센서 오류·밸브 정상 복귀·즉각 수리 불가 시 조치' 등 상황별 초동 분기 절차를 역전시킨 심화 문항"
+        ),
+        "ans_pattern": [2, 4, 1, 3]
+    },
+    "3분기": {
+        "type_code": "Type C",
+        "title_tag": "3분기형 (Type C: 부적합 의심 생산분 격리·재검·폐기 범위 집중)",
+        "def_focus": "한계기준을 벗어난 시점의 공정품·완제품을 철저히 추적·격리·폐기하여 부적합 제품의 외부 출고를 원천 차단하는 무결점 제품 처리 원칙",
+        "mcq_focus": (
+            "1) 이탈 구간 생산분의 소급 추적 범위('이전 모니터링 시점부터 검출/고장 시점까지' 전량 재통과·분리 보관, 작업 종료 후 여과망 파손 시 '해당 생산분 전량 폐기')\n"
+            "2) 유량 초과·살균 시간 미달·농도/분사량 이탈 생산분의 재살균 또는 폐기 기준 (핑계형 오답: 작업 종료 후 여과망 파손 발견 시 여과망만 새것으로 교체하면 기생산분은 정상 출고 가능으로 왜곡)\n"
+            "3) [심화 1문항]: '작업 개시 전 vs 작업 종료 후 파손 시 처리 차이' 또는 '살균 시간 미달(폐기) vs 살균 시간 초과(관능·이화학검사 후 출고 결정) / 원유 적합 판정(법적 10℃ 이하 선출고 살균)' 등 제품 판정 세부 조건을 역전시킨 심화 문항"
+        ),
+        "ans_pattern": [4, 2, 3, 1]
+    },
+    "4분기": {
+        "type_code": "Type D",
+        "title_tag": "4분기형 (Type D: 현장 돌발 시나리오 사례 및 보고·재발방지 집중)",
+        "def_focus": "현장 이상 발생 시 신속한 보고 체계 가동과 근본 원인 분석·기록 검증을 통해 동일 이탈의 재발을 방지하는 실행 중심 HACCP 관리 체계",
+        "mcq_focus": (
+            "1) 실제 작업 현장 돌발 사례형 질문 구성 (예: '작업 중 ~한 이상 상황이 발생했을 때 모니터링 담당자의 조치로 알맞지 않은 것은?')\n"
+            "2) 이상 발생 시 정확한 보고·연락 대상(소속 팀장, 품질안전부문장/센터장, 중앙연구소장, 공무환경부문 유틸리티팀 등) 및 일별 기록 확인·원인 분석 절차 (핑계형 오답: 현장 작업자가 자체 조치 후 경미하다고 판단해 팀장·품질 부서 보고 없이 종료 가능으로 왜곡)\n"
+            "3) [심화 1문항]: 복합 돌발 상황(예: 설비 즉각 수리 불가 시 공정품 분리 보관 + 수리 후 재통과 범위, 또는 유틸리티팀/공무팀 연락 분기 및 책임자 출고 승인 절차)의 선후 순서와 책임 주체를 정밀하게 묻는 심화 문항"
+        ),
+        "ans_pattern": [1, 3, 2, 4]
+    }
+}
 
 def extract_base_team_name(team_item_str):
     """'유제품가공팀(우유)', '상온제품가공1팀[두유, 음료]' 등에서 괄호 앞 순수 소속 팀명('유제품가공팀', '상온제품가공1팀')만 추출합니다."""
@@ -3564,22 +3611,45 @@ def group_active_ccp_by_base_team(ccp_df):
         })
     return grouped_list
 
-def normalize_quiz_items(raw_items):
-    """AI가 생성한 5문항 JSON 배열을 10·11월 표준 양식에 맞게 정제·검증합니다."""
+def _shuffle_mcq_options_to_target_pos(options, current_ans_num, target_ans_num, seed_str=""):
+    """4지선다의 정답 선지를 지정한 번호(1~4) 위치로 이동시키고 나머지 옳은 선지 3개 순서도 시드 기반으로 섞어 기출 번호 암기를 차단합니다."""
+    import random as _rnd
+    if len(options) != 4:
+        return options, current_ans_num
+    cur_idx = max(0, min(3, int(current_ans_num) - 1))
+    tgt_idx = max(0, min(3, int(target_ans_num) - 1))
+    correct_opt = options[cur_idx]
+    other_opts = [o for i, o in enumerate(options) if i != cur_idx]
+    rng = _rnd.Random(seed_str)
+    rng.shuffle(other_opts)
+    new_opts = []
+    o_ptr = 0
+    for i in range(4):
+        if i == tgt_idx:
+            new_opts.append(correct_opt)
+        else:
+            new_opts.append(other_opts[o_ptr])
+            o_ptr += 1
+    return new_opts, tgt_idx + 1
+
+def normalize_quiz_items(raw_items, max_count=5, target_ans_pattern=None, seed_prefix=""):
+    """AI가 생성한 문항 JSON 배열을 10·11월 표준 양식에 맞게 정제하고 정답 번호를 고르게 분산합니다."""
     cleaned = []
-    for idx, item in enumerate(raw_items[:5], start=1):
+    for idx, item in enumerate(raw_items[:max_count], start=1):
         q_txt = re.sub(r'^\d+[\.\)]\s*', '', str(item.get("question", "")).strip())
         def_box = str(item.get("definition_box", "")).strip().strip("[").strip("]").strip()
+        q_type = str(item.get("q_type", "")).strip().upper()
         raw_opts = item.get("options", [])
         opts = []
         for opt in raw_opts:
             o_clean = re.sub(r'^\(\d+\)\s*|^\d+[\.\)]\s*', '', str(opt).strip())
             opts.append(o_clean)
 
-        if idx == 1:
+        is_ox = (idx == 1 and max_count == 5) or (q_type == "OX") or (len(opts) == 2 and set(o.upper() for o in opts) <= {"O", "X"})
+        if is_ox:
             opts = ["O", "X"]
             ans_num = 1
-            diff_tag = "기본(정의 O/X)"
+            diff_tag = str(item.get("difficulty", "기본(정의 O/X)")).strip() or "기본(정의 O/X)"
         else:
             while len(opts) < 4:
                 opts.append(f"선택지 {len(opts) + 1}")
@@ -3589,13 +3659,22 @@ def normalize_quiz_items(raw_items):
             except Exception:
                 ans_num = 1
             ans_num = max(1, min(4, ans_num))
+
+            if target_ans_pattern:
+                pat_idx = (idx - 2) % len(target_ans_pattern) if idx >= 2 else 0
+                desired_num = target_ans_pattern[pat_idx]
+                opts, ans_num = _shuffle_mcq_options_to_target_pos(
+                    opts, ans_num, desired_num, seed_str=f"{seed_prefix}_{idx}_{q_txt[:15]}"
+                )
             diff_tag = str(item.get("difficulty", "기본")).strip() or "기본"
 
         exp_txt = re.sub(r'^-\s*해설\s*:\s*|^해설\s*:\s*', '', str(item.get("explanation", "")).strip())
         cleaned.append({
             "question_no": idx,
+            "q_type": "OX" if is_ox else "MCQ",
+            "quarter_slot": str(item.get("quarter_slot", "")).strip(),
             "question": q_txt,
-            "definition_box": def_box if idx == 1 else "",
+            "definition_box": def_box if is_ox else "",
             "options": opts,
             "answer_num": ans_num,
             "difficulty": diff_tag,
@@ -3611,14 +3690,15 @@ def format_quiz_text_bundle(quiz_title, answer_title, quiz_items):
     for item in quiz_items:
         q_no = item["question_no"]
         q_lines.append(f"{q_no}. {item['question']}")
-        if q_no == 1 and item.get("definition_box"):
-            q_lines.append(f"[{item['definition_box']}]")
+        if item.get("q_type") == "OX" or (q_no == 1 and item.get("definition_box")):
+            if item.get("definition_box"):
+                q_lines.append(f"[{item['definition_box']}]")
         for opt_i, opt_txt in enumerate(item["options"], start=1):
             q_lines.append(f"({opt_i}) {opt_txt}")
         q_lines.append("")
 
-        if q_no == 1:
-            a_lines.append("1. 정답: (1) O")
+        if item.get("q_type") == "OX" or (q_no == 1 and len(item["options"]) == 2):
+            a_lines.append(f"{q_no}. 정답: (1) O")
         else:
             a_lines.append(f"{q_no}. 정답: ({item['answer_num']})")
         a_lines.append(f"- 해설: {item['explanation']}")
@@ -3628,20 +3708,113 @@ def format_quiz_text_bundle(quiz_title, answer_title, quiz_items):
     combined_text = f"{questions_only_text}\n\n{answers_only_text}"
     return questions_only_text, answers_only_text, combined_text
 
-def export_quiz_bundles_to_excel_bytes(quiz_bundles_dict, report_header_title):
-    """출제된 평가 문제 세트(단일 월간 위생교육 또는 소속 팀별 CCP 전체 세트)를 시트별 엑셀(.xlsx)로 내보냅니다."""
+def draw_5_quiz_from_bank_pool(pool_items, quarter_key="1분기", team_name="", edu_period_str="", scope_label="", variation_no=1):
+    """
+    20문항 연간 문제은행 풀(정의 O/X 4문항 + 기본 4지선다 12문항 + 심화 4지선다 4문항)에서
+    선택된 분기(1~4분기) 슬롯 또는 변형 회차(variation_no)에 따라 겹침 없이 5문항(1 O/X + 3 기본 + 1 심화) 시험지를 즉시 추출합니다.
+    """
+    import random as _rnd
+    ox_pool = [it for it in pool_items if it.get("q_type") == "OX" or len(it.get("options", [])) == 2]
+    mcq_pool = [it for it in pool_items if it not in ox_pool]
+    hard_pool = [it for it in mcq_pool if "심화" in str(it.get("difficulty", ""))]
+    basic_pool = [it for it in mcq_pool if it not in hard_pool]
+
+    q_idx_map = {"1분기": 0, "2분기": 1, "3분기": 2, "4분기": 3}
+    q_num = q_idx_map.get(quarter_key, 0)
+    rng = _rnd.Random(f"{team_name}_{quarter_key}_v{variation_no}")
+
+    if ox_pool:
+        chosen_ox = dict(ox_pool[(q_num + variation_no - 1) % len(ox_pool)])
+    else:
+        chosen_ox = {
+            "q_type": "OX",
+            "difficulty": "기본(정의 O/X)",
+            "question": f"다음 내용 중 '{team_name}'의 중요관리점(CCP) 공정 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.",
+            "definition_box": f"{team_name}의 중요관리점 관리는 공정 중 위해요소를 한계기준 이내로 제어하고 이탈 시 즉각 조치하여 제품 안전성을 확보하는 필수 기준이다.",
+            "options": ["O", "X"],
+            "answer_num": 1,
+            "explanation": "설명에 틀린 부분이 없으므로 정답은 O입니다."
+        }
+
+    b_copy = [dict(x) for x in basic_pool]
+    h_copy = [dict(x) for x in hard_pool]
+    if variation_no > 1:
+        rng.shuffle(b_copy)
+        rng.shuffle(h_copy)
+    else:
+        shift_b = (q_num * 3) % max(1, len(b_copy))
+        b_copy = b_copy[shift_b:] + b_copy[:shift_b]
+        shift_h = q_num % max(1, len(h_copy))
+        h_copy = h_copy[shift_h:] + h_copy[:shift_h]
+
+    picked_mcqs = b_copy[:3] + h_copy[:1]
+    while len(picked_mcqs) < 4 and len(mcq_pool) > len(picked_mcqs):
+        for cand in mcq_pool:
+            if cand not in picked_mcqs:
+                picked_mcqs.append(dict(cand))
+                if len(picked_mcqs) == 4:
+                    break
+
+    rng.shuffle(picked_mcqs)
+
+    prof = QUARTER_ROTATION_PROFILES.get(quarter_key, QUARTER_ROTATION_PROFILES["1분기"])
+    pat = prof["ans_pattern"]
+    pat_rot = pat[(variation_no - 1) % 4:] + pat[:(variation_no - 1) % 4]
+
+    final_5 = []
+    chosen_ox["question_no"] = 1
+    chosen_ox["q_type"] = "OX"
+    chosen_ox["options"] = ["O", "X"]
+    chosen_ox["answer_num"] = 1
+    final_5.append(chosen_ox)
+
+    for idx_m, m_it in enumerate(picked_mcqs[:4], start=2):
+        opts_shuf, new_ans = _shuffle_mcq_options_to_target_pos(
+            list(m_it["options"]),
+            m_it["answer_num"],
+            pat_rot[idx_m - 2],
+            seed_str=f"{team_name}_{quarter_key}_{variation_no}_{idx_m}"
+        )
+        m_copy = dict(m_it)
+        m_copy["question_no"] = idx_m
+        m_copy["q_type"] = "MCQ"
+        m_copy["options"] = opts_shuf
+        m_copy["answer_num"] = new_ans
+        final_5.append(m_copy)
+
+    quiz_title = f"{edu_period_str} {team_name} CCP 모니터링 평가 문제"
+    ans_title = f"{team_name} CCP 평가 문제 정답 및 해설"
+    q_txt, a_txt, c_txt = format_quiz_text_bundle(quiz_title, ans_title, final_5)
+    return {
+        "team_name": team_name,
+        "quiz_title": quiz_title,
+        "answer_title": ans_title,
+        "scope_label": scope_label or team_name,
+        "rotation_tag": f"연간 문제은행 추출 ({quarter_key} 무중복 세트 · 조합 #{variation_no})",
+        "items": final_5,
+        "questions_text": q_txt,
+        "answers_text": a_txt,
+        "combined_text": c_txt
+    }
+
+def export_quiz_bundles_to_excel_bytes(quiz_bundles_dict, report_header_title, bank_pools_dict=None):
+    """
+    출제된 5문항 시험지 세트(팀별 시트 분리)를 엑셀(.xlsx)로 내보내며,
+    연간 문제은행 풀(bank_pools_dict)이 함께 존재할 경우 마지막 시트에 [연간_문제은행_전체풀]까지 통합 수록합니다.
+    """
     if not OPENPYXL_AVAILABLE:
         rows_csv = []
         for b_key, b_val in quiz_bundles_dict.items():
             for it in b_val.get("items", []):
                 rows_csv.append({
                     "구분": b_key,
+                    "출제유형": b_val.get("rotation_tag", ""),
                     "문항번호": it["question_no"],
                     "난이도": it.get("difficulty", ""),
                     "문제": it["question"],
                     "정의지문": it.get("definition_box", ""),
                     "선지": " / ".join([f"({i+1}) {o}" for i, o in enumerate(it["options"])]),
-                    "정답": "(1) O" if it["question_no"] == 1 else f"({it['answer_num']})",
+                    "정답": "(1) O" if it.get("q_type") == "OX" else f"({it['answer_num']})",
                     "해설": it["explanation"]
                 })
         return pd.DataFrame(rows_csv).to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
@@ -3668,9 +3841,11 @@ def export_quiz_bundles_to_excel_bytes(quiz_bundles_dict, report_header_title):
         ws = default_ws if idx_b == 0 else wb.create_sheet(title=safe_sname)
         ws.title = safe_sname
 
+        rot_info = bundle_data.get("rotation_tag", "")
+        rot_suffix = f"  [{rot_info}]" if rot_info else ""
         ws.merge_cells("A1:G1")
-        ws["A1"] = f"{report_header_title} — {bundle_data.get('quiz_title', bundle_key)}"
-        ws["A1"].font = XlFont(name="맑은 고딕", size=13, bold=True, color="FFFFFF")
+        ws["A1"] = f"{report_header_title} — {bundle_data.get('quiz_title', bundle_key)}{rot_suffix}"
+        ws["A1"].font = XlFont(name="맑은 고딕", size=12.5, bold=True, color="FFFFFF")
         ws["A1"].fill = navy_fill
         ws["A1"].alignment = XlAlignment(horizontal="left", vertical="center", indent=1)
         ws.row_dimensions[1].height = 32
@@ -3689,10 +3864,10 @@ def export_quiz_bundles_to_excel_bytes(quiz_bundles_dict, report_header_title):
         for r_offset, it in enumerate(items):
             r_num = 3 + r_offset
             q_full = it["question"]
-            if it["question_no"] == 1 and it.get("definition_box"):
+            if (it.get("q_type") == "OX" or it["question_no"] == 1) and it.get("definition_box"):
                 q_full = f"{q_full}\n\n[{it['definition_box']}]"
             opts_joined = "\n".join([f"({i+1}) {o}" for i, o in enumerate(it["options"])])
-            ans_disp = "(1) O" if it["question_no"] == 1 else f"({it['answer_num']})"
+            ans_disp = "(1) O" if (it.get("q_type") == "OX" or len(it["options"]) == 2) else f"({it['answer_num']})"
 
             row_vals = [it["question_no"], it.get("difficulty", "기본"), q_full, opts_joined, ans_disp, it["explanation"], scope_str]
             bg = zebra_fill if r_offset % 2 == 1 else white_fill
@@ -3708,15 +3883,98 @@ def export_quiz_bundles_to_excel_bytes(quiz_bundles_dict, report_header_title):
                     bold=(c_i in (1, 5)),
                     color="B91C1C" if c_i == 5 else "1E293B"
                 )
-            ws.row_dimensions[r_num].height = 104 if it["question_no"] > 1 else 84
+            ws.row_dimensions[r_num].height = 104 if len(it["options"]) > 2 else 84
 
         widths = [8, 14, 48, 54, 11, 56, 26]
         for c_i, w in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(c_i)].width = w
 
+    if bank_pools_dict:
+        ws_bank = wb.create_sheet(title="연간_문제은행_전체풀")
+        ws_bank.merge_cells("A1:H1")
+        ws_bank["A1"] = f"{report_header_title} — 소속 팀별 연간 CCP 문제은행 마스터 풀 (1~4분기 무중복 순환용)"
+        ws_bank["A1"].font = XlFont(name="맑은 고딕", size=13, bold=True, color="FFFFFF")
+        ws_bank["A1"].fill = navy_fill
+        ws_bank["A1"].alignment = XlAlignment(horizontal="left", vertical="center", indent=1)
+        ws_bank.row_dimensions[1].height = 32
+
+        b_cols = ["소속 팀", "풀 번호", "권장 분기", "문항 유형/난이도", "문제 및 정의 지문", "보기", "정답", "상세 해설"]
+        ws_bank.row_dimensions[2].height = 26
+        for c_i, cname in enumerate(b_cols, start=1):
+            c = ws_bank.cell(row=2, column=c_i, value=cname)
+            c.font = XlFont(name="맑은 고딕", size=10, bold=True, color="FFFFFF")
+            c.fill = slate_fill
+            c.alignment = XlAlignment(horizontal="center", vertical="center")
+            c.border = border_all
+
+        cur_r = 3
+        for t_nm, pool_obj in bank_pools_dict.items():
+            p_items = pool_obj.get("pool_items", [])
+            for p_idx, it in enumerate(p_items, start=1):
+                q_full = f"{it['question']}\n\n[{it['definition_box']}]" if it.get("definition_box") else it["question"]
+                opts_j = "\n".join([f"({i+1}) {o}" for i, o in enumerate(it["options"])])
+                ans_d = "(1) O" if it.get("q_type") == "OX" else f"({it['answer_num']})"
+                q_slot = it.get("quarter_slot") or f"{((p_idx - 1) % 4) + 1}분기 권장"
+                r_vals = [t_nm, p_idx, q_slot, it.get("difficulty", "기본"), q_full, opts_j, ans_d, it["explanation"]]
+                bg = zebra_fill if cur_r % 2 == 0 else white_fill
+                for c_i, val in enumerate(r_vals, start=1):
+                    cell = ws_bank.cell(row=cur_r, column=c_i, value=val)
+                    cell.border = border_all
+                    cell.fill = ans_fill if c_i == 7 else bg
+                    cell.alignment = XlAlignment(horizontal="center" if c_i in (1, 2, 3, 4, 7) else "left", vertical="center", wrap_text=True)
+                    cell.font = XlFont(name="맑은 고딕", size=9.5, bold=(c_i in (1, 7)), color="B91C1C" if c_i == 7 else "1E293B")
+                ws_bank.row_dimensions[cur_r].height = 92
+                cur_r += 1
+
+        b_widths = [18, 9, 14, 16, 48, 52, 10, 54]
+        for c_i, w in enumerate(b_widths, start=1):
+            ws_bank.column_dimensions[get_column_letter(c_i)].width = w
+
     wb.save(out)
     out.seek(0)
     return out.getvalue()
+
+def load_ccp_bank_pools_from_excel(uploaded_file):
+    """이전에 다운로드해 둔 통합 엑셀 파일의 [연간_문제은행_전체풀] 시트를 다시 읽어와 1년 내내 재사용할 수 있게 복원합니다."""
+    raw_bytes = uploaded_file.getvalue() if hasattr(uploaded_file, "getvalue") else uploaded_file.read()
+    xls = pd.ExcelFile(io.BytesIO(raw_bytes))
+    if "연간_문제은행_전체풀" not in xls.sheet_names:
+        raise ValueError("업로드한 엑셀 파일 내에 '연간_문제은행_전체풀' 시트가 없습니다.")
+    df = pd.read_excel(io.BytesIO(raw_bytes), sheet_name="연간_문제은행_전체풀", header=1)
+    restored = {}
+    for _, r in df.iterrows():
+        t_nm = str(r.get("소속 팀", "")).strip()
+        if not t_nm or t_nm == "nan":
+            continue
+        q_raw = str(r.get("문제 및 정의 지문", "")).strip()
+        def_box = ""
+        m_box = re.search(r'\[([^\[\]]+)\]\s*$', q_raw)
+        if m_box:
+            def_box = m_box.group(1).strip()
+            q_main = q_raw[:m_box.start()].strip()
+        else:
+            q_main = q_raw
+        opts_lines = [
+            re.sub(r'^\(\d+\)\s*', '', ln.strip())
+            for ln in str(r.get("보기", "")).split("\n")
+            if ln.strip()
+        ]
+        is_ox = (len(opts_lines) == 2 and set(o.upper() for o in opts_lines) <= {"O", "X"})
+        ans_raw = str(r.get("정답", "1"))
+        ans_n = 1 if is_ox else max(1, min(4, int(re.sub(r'[^0-9]', '', ans_raw) or 1)))
+        item_obj = {
+            "question_no": int(pd.to_numeric(r.get("풀 번호", 1), errors="coerce") or 1),
+            "q_type": "OX" if is_ox else "MCQ",
+            "quarter_slot": str(r.get("권장 분기", "")).strip(),
+            "difficulty": str(r.get("문항 유형/난이도", "기본")).strip(),
+            "question": q_main,
+            "definition_box": def_box if is_ox else "",
+            "options": ["O", "X"] if is_ox else (opts_lines[:4] if len(opts_lines) >= 4 else opts_lines + [""] * (4 - len(opts_lines))),
+            "answer_num": ans_n,
+            "explanation": str(r.get("상세 해설", "")).strip()
+        }
+        restored.setdefault(t_nm, {"team_name": t_nm, "scope_label": t_nm, "pool_items": []})["pool_items"].append(item_obj)
+    return restored
 
 def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
     """[월간 정기 위생교육 전용] 확정된 본론 슬라이드 내용만 기반으로 10·11월 동일 수준의 5문항을 출제합니다."""
@@ -3760,7 +4018,6 @@ def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
     3. **난이도 배분 공식 (`기본 통과형 3문항 + 변별력 심화형 1문항`):**
        - **2~5번 중 3문항 (`"difficulty": "기본"`):** 교육을 정상 수강한 직원이면 누구나 통과할 수 있도록, 필수 의무·절대 금지 수칙에 현장 핑계(`작업이 급할 경우`, `적재 공간이 부족할 경우`, `외부 날씨가 추울 때`, `냄새가 심할 경우`, `즉시 치울 수만 있다면` 등)를 붙여 `"예외적으로 허용된다"`, `"임시로 사용해도 무방하다"`, `"점검을 생략해도 된다"` 식으로 왜곡한 오답 선지 1개를 배치하십시오.
        - **2~5번 중 1문항 (`"difficulty": "심화"`):** 교육을 주의 깊게 들어야 구분할 수 있도록 단순 핑계가 아니라 **관리 원리·구역 간 흐름 방향·센서/설비 위치·선후 절차의 개념을 역전**시킨 변별력 있는 오답 선지 1개를 배치하십시오.
-       - 2~5번의 정답 번호(`1`~`4`)가 특정 번호에 쏠리지 않도록 고르게 분산 배치하십시오.
     4. **해설(`explanation`) 작성 규칙:**
        - 원칙상 지켜야 할 올바른 관리 기준과 이유를 먼저 설명하고, 해당 오답 선지가 어떤 필수 의무/절대 금지 규정을 예외 허용이나 개념 역전으로 왜곡했는지 2~3문장으로 명확히 해설하십시오.
 
@@ -3771,6 +4028,7 @@ def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
     [
       {{
         "question_no": 1,
+        "q_type": "OX",
         "difficulty": "기본(정의 O/X)",
         "question": "다음 내용 중 '...'에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.",
         "definition_box": "핵심 정의 1~2문장",
@@ -3780,6 +4038,7 @@ def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
       }},
       {{
         "question_no": 2,
+        "q_type": "MCQ",
         "difficulty": "기본",
         "question": "...에 대한 설명으로 틀린 것은?",
         "definition_box": "",
@@ -3789,13 +4048,13 @@ def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
       }}
     ]
     """
-    cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=16384)
+    cfg = types.GenerateContentConfig(temperature=0.25, max_output_tokens=16384)
     for attempt in range(3):
         try:
             resp = client.models.generate_content(model=PLANNING_MODEL, contents=prompt, config=cfg)
             raw_j = re.sub(r'^```json\s*|\s*```$', '', resp.text.strip(), flags=re.MULTILINE).strip()
             parsed = json.loads(raw_j)
-            items = normalize_quiz_items(parsed)
+            items = normalize_quiz_items(parsed, max_count=5, target_ans_pattern=[4, 3, 2, 1], seed_prefix=f"hyg_{edu_month_label}_{time.time()}")
             quiz_title = f"{edu_month_label} 정기 위생교육 평가 문제"
             ans_title = "위생교육 평가 문제 정답 및 해설"
             q_txt, a_txt, c_txt = format_quiz_text_bundle(quiz_title, ans_title, items)
@@ -3803,6 +4062,7 @@ def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
                 "quiz_title": quiz_title,
                 "answer_title": ans_title,
                 "scope_label": f"전 직원 공통 ({topic})",
+                "rotation_tag": "10·11월 기출 표준형",
                 "items": items,
                 "questions_text": q_txt,
                 "answers_text": a_txt,
@@ -3814,11 +4074,135 @@ def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
                 continue
             return None, f"위생교육 평가 문제 생성 오류: {e}"
 
-def generate_single_team_ccp_quiz(team_group_info, edu_period_str):
+def generate_single_team_ccp_quiz(team_group_info, edu_period_str, quarter_key="1분기", prev_avoid_text="", variation_no=1):
     """
-    [분기 HACCP — 소속 팀별 CCP 검증 전용]
-    - PART 1 일반 이론 및 타 팀 CCP 데이터는 물리적으로 완전 배제하고,
-      오직 해당 소속 팀(`team_name`)의 CCP 마스터 표 데이터만으로 5문항을 출제합니다.
+    [방식 1: 분기 연동 4종 출제 각도 자동 로테이션 출제기]
+    - 선택한 분기(1분기 Type A ~ 4분기 Type D)에 따라 질문 각도·사례형 지문·오답 함정·정답 번호 배열이 완전히 달라집니다.
+    - 이전 분기 기출 텍스트(`prev_avoid_text`)가 입력되면 동일한 질문이나 동일한 오답 함정 재사용을 원천 차단합니다.
+    """
+    client = get_genai_client(GEMINI_API_KEY)
+    team_name = team_group_info["team_name"]
+    sub_items = team_group_info["sub_items"]
+    rows_df = team_group_info["rows_df"]
+    rot_prof = QUARTER_ROTATION_PROFILES.get(quarter_key, QUARTER_ROTATION_PROFILES["1분기"])
+
+    ccp_records_dump = []
+    for idx_r, (_, r) in enumerate(rows_df.iterrows(), start=1):
+        ccp_records_dump.append(
+            f"[항목 {idx_r}] 팀·품목명: {r.get('팀_품목명', '')} | 구분: {r.get('구분', '')} | 공정명: {r.get('CCP 공정명', '')}\n"
+            f"- 위해요소: {r.get('위해요소', '')}\n"
+            f"- 한계기준(CL): {r.get('한계기준', '')}\n"
+            f"- 모니터링 방법 및 주기: {r.get('모니터링 방법 및 주기', '')}\n"
+            f"- 한계기준 이탈 시 개선조치:\n{r.get('한계기준 이탈 시 개선조치', '')}\n"
+            f"- 추가 적용 주석: {r.get('슬라이드 하단 주석', '')}"
+        )
+    team_ccp_dump_str = "\n\n".join(ccp_records_dump)
+    sub_items_str = ", ".join(sub_items)
+
+    avoid_block = ""
+    if str(prev_avoid_text).strip():
+        avoid_block = (
+            "\n    [이전 분기 기출 중복 회피 지시 (절대 준수)]:\n"
+            "    아래에 첨부된 이전 분기 기출 문제와 똑같은 질문 문장이나 동일한 오답 함정(왜곡 포인트)을 절대 반복 출제하지 말고, 같은 CCP 기준표 내의 다른 절차·다른 상황 각도로 새롭게 출제하십시오:\n"
+            f"    --- 이전 기출 내역 ---\n{str(prev_avoid_text)[:3500]}\n    ---------------------\n"
+        )
+
+    prompt = f"""
+    당신은 연세유업 아산공장 식품안전팀의 CCP 모니터링 담당자 숙지도 검증 출제 위원입니다.
+    아래 제공된 **`{team_name}` 소속 CCP 마스터 기준표** 내용만을 100% 사용하여 `{team_name}` 모니터링 담당자용 평가 문제 정확히 **5문항**을 출제하십시오. (출제 변형 시드: #{variation_no})
+
+    [중요 격리 원칙 — PART 1 이론 및 타 부서 내용 출제 절대 금지]:
+    - 일반 HACCP 개론(7원칙 12절차, 스마트 HACCP 등 PART 1 이론)이나 다른 팀의 공정은 단 한 글자도 출제하지 마십시오!
+    - 오직 아래 `[{team_name} 전용 CCP 마스터 데이터]`에 적힌 공정, 위해요소, 한계기준, 모니터링 주기, 이탈 시 개선조치, 적용 주석에서만 5문항 전부를 출제하십시오.
+    - `{team_name}` 안에 여러 품목이나 설비(예: `{sub_items_str}`, 테트라/콤비, 내수/수출, 카톤/병/호상 등)가 있다면 질문이나 선지에 **어떤 품목·설비 기준인지 명확히 표기**하십시오.
+
+    [이번 분기 전용 출제 렌즈 — {rot_prof['title_tag']}]:
+    연 4회 분기 교육마다 문제가 겹치지 않도록 이번 출제는 반드시 아래 포커스를 집중 공략하여 문항을 설계하십시오!
+    - **1번 O/X 정의 초점:** {rot_prof['def_focus']}
+    - **2~5번 4지선다 중점 출제 각도:**
+    {rot_prof['mcq_focus']}
+    {avoid_block}
+    {QUIZ_STYLE_ANCHOR_EXAMPLES}
+
+    [문항별 고정 설계 규칙]:
+    1. **1번 문항 (해당 팀 CCP 정의 O/X 고정):**
+       - `question`: "다음 내용 중 '{team_name}'의 중요관리점(CCP) 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오."
+       - `definition_box`: 이번 분기 초점({rot_prof['def_focus']})을 살려 `{team_name}`의 실제 공정과 위해요소 제어 원칙을 틀린 부분 없이 1~2문장으로 정확히 요약하십시오.
+       - `options`: ["O", "X"], `answer_num`: 반드시 `1` (정답은 무조건 (1) O 고정).
+    2. **2~5번 문항 (전 문항 4지선다 부정형 질문 고정 + 숫자 말장난 금지):**
+       - 질문 어미는 모두 부정형(`~틀린 것은?`, `~맞지 않는 것은?`, `~알맞지 않은 것은?`, `~해당하지 않는 것은?`)으로 작성하십시오.
+       - 미세한 숫자 비틀기(예: 130℃를 128℃로 바꾸기)는 금지하며, 수치 언급 시 원문 수치를 정확히 적으십시오.
+       - **3문항(`"difficulty": "기본"`)**은 필수 절차를 현장 핑계로 예외 허용·생략 무방이라 왜곡하고, **1문항(`"difficulty": "심화"`)**은 위 분기 포커스의 상황별 분기 조건·선후 절차를 역전시켜 변별력을 확보하십시오.
+    3. **해설(`explanation`) 작성 규칙:**
+       - 해당 팀 매뉴얼의 정확한 원칙과 왜 해당 선지가 잘못되었는지 2~3문장으로 명쾌하게 해설하십시오.
+
+    [{team_name} 전용 CCP 마스터 데이터 (대상 품목군: {sub_items_str})]:
+    {team_ccp_dump_str}
+
+    반드시 아래 순수 JSON 배열(정확히 5개 객체)로만 출력하십시오 (축약 절대 금지):
+    [
+      {{
+        "question_no": 1,
+        "q_type": "OX",
+        "difficulty": "기본(정의 O/X)",
+        "question": "다음 내용 중 '{team_name}'의 중요관리점(CCP) 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.",
+        "definition_box": "정의 지문 1~2문장",
+        "options": ["O", "X"],
+        "answer_num": 1,
+        "explanation": "해설 문장"
+      }},
+      {{
+        "question_no": 2,
+        "q_type": "MCQ",
+        "difficulty": "기본",
+        "question": "...",
+        "definition_box": "",
+        "options": ["선지1", "선지2", "선지3", "선지4"],
+        "answer_num": 3,
+        "explanation": "해설 문장"
+      }}
+    ]
+    """
+    cfg = types.GenerateContentConfig(temperature=0.35, max_output_tokens=16384)
+    pat_base = rot_prof["ans_pattern"]
+    pat_shifted = pat_base[(variation_no - 1) % 4:] + pat_base[:(variation_no - 1) % 4]
+
+    for attempt in range(3):
+        try:
+            resp = client.models.generate_content(model=PLANNING_MODEL, contents=prompt, config=cfg)
+            raw_j = re.sub(r'^```json\s*|\s*```$', '', resp.text.strip(), flags=re.MULTILINE).strip()
+            parsed = json.loads(raw_j)
+            items = normalize_quiz_items(
+                parsed,
+                max_count=5,
+                target_ans_pattern=pat_shifted,
+                seed_prefix=f"{team_name}_{quarter_key}_v{variation_no}_{time.time()}"
+            )
+            quiz_title = f"{edu_period_str} {team_name} CCP 모니터링 평가 문제"
+            ans_title = f"{team_name} CCP 평가 문제 정답 및 해설"
+            q_txt, a_txt, c_txt = format_quiz_text_bundle(quiz_title, ans_title, items)
+            return {
+                "team_name": team_name,
+                "quiz_title": quiz_title,
+                "answer_title": ans_title,
+                "scope_label": sub_items_str,
+                "rotation_tag": rot_prof["title_tag"],
+                "items": items,
+                "questions_text": q_txt,
+                "answers_text": a_txt,
+                "combined_text": c_txt
+            }, None
+        except Exception as e:
+            if attempt < 2:
+                time.sleep(2)
+                continue
+            return None, f"{team_name} CCP 평가 문제 생성 오류: {e}"
+
+def generate_team_ccp_annual_bank_pool(team_group_info, year_int):
+    """
+    [방식 2: 소속 팀별 연간 20문항(1~4분기 무중복 4세트 분량) 문제은행 마스터 풀 일괄 구축기]
+    - 한 팀의 CCP 데이터에서 4가지 분기 각도(Type A~D)를 모두 망라하여
+      '정의형 O/X 4문항 + 기본 통과형 4지선다 12문항 + 변별력 심화형 4지선다 4문항 = 총 20문항'을 서로 겹치지 않게 한 번에 생성합니다.
     """
     client = get_genai_client(GEMINI_API_KEY)
     team_name = team_group_info["team_name"]
@@ -3839,88 +4223,85 @@ def generate_single_team_ccp_quiz(team_group_info, edu_period_str):
     sub_items_str = ", ".join(sub_items)
 
     prompt = f"""
-    당신은 연세유업 아산공장 식품안전팀의 CCP 모니터링 담당자 숙지도 검증 출제 위원입니다.
-    아래 제공된 **`{team_name}` 소속 CCP 마스터 기준표** 내용만을 100% 사용하여 `{team_name}` 모니터링 담당자용 평가 문제 정확히 **5문항**을 출제하십시오.
+    당신은 연세유업 아산공장 식품안전팀의 연간 CCP 문제은행 구축 위원입니다.
+    아래 **`{team_name}` 전용 CCP 마스터 데이터**만을 100% 사용하여, {year_int}년 1분기~4분기(연 4회) 동안 단 한 문제도 겹치지 않고 순환 출제할 수 있는 **총 20문항의 연간 문제은행 풀(Pool)**을 구축하십시오.
 
-    [중요 격리 원칙 — PART 1 이론 및 타 부서 내용 출제 절대 금지]:
-    - 일반 HACCP 개론(7원칙 12절차, 스마트 HACCP 등 PART 1 이론)이나 다른 팀의 공정은 단 한 글자도 출제하지 마십시오!
-    - 오직 아래 `[{team_name} 전용 CCP 마스터 데이터]`에 적힌 공정, 위해요소, 한계기준, 모니터링 주기, 이탈 시 개선조치, 적용 주석에서만 5문항 전부를 출제하십시오.
-    - 만약 `{team_name}` 안에 여러 품목이나 설비(예: `{sub_items_str}`, 테트라/콤비, 내수/수출, 카톤/병/호상 등)가 포함되어 있다면 질문이나 선지에 **어떤 품목·설비에 대한 기준인지 명확히 표기**하여 모호함이 없도록 하십시오.
+    [절대 격리 및 팩트 무결성 원칙]:
+    - PART 1 일반 이론이나 타 팀 공정은 절대 포함하지 마십시오. 오직 `{team_name}` CCP 데이터에 있는 사실만 사용하십시오.
+    - 미세한 숫자 장난은 금지하며, 현장 상황 시나리오·작업 전/중/후 시점·설비/센서 분기·격리/폐기 범위·보고 체계를 다양하게 변주하여 20문항이 서로 다른 각도를 묻도록 설계하십시오.
 
-    {QUIZ_STYLE_ANCHOR_EXAMPLES}
-
-    [문항별 고정 설계 규칙]:
-    1. **1번 문항 (해당 팀 CCP 공정·위해요소 정의 O/X 고정):**
-       - `question`: "다음 내용 중 '{team_name}'의 중요관리점(CCP) 공정 및 위해요소 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오."
-       - `definition_box`: `{team_name}`이 관리하는 CCP 공정(예: 살균·멸균, 여과, 원유 저장, 금속검출, 포장지 멸균 등 해당 팀 실제 공정)과 제어 대상 위해요소(생물학적·물리적 위해요소) 및 사전 차단 목적을 데이터에 기반해 틀린 부분 없이 1~2문장으로 정확히 요약하십시오.
-       - `options`: ["O", "X"], `answer_num`: 반드시 `1` (정답은 무조건 (1) O 고정).
-    2. **2~5번 문항 (전 문항 4지선다 부정형 질문 고정):**
-       - 질문 어미를 모두 부정형으로 작성하되 아래 4종을 고르게 사용하십시오:
-         * 2번: `~에 대한 설명으로 틀린 것은?`
-         * 3번: `~에 대한 설명으로 맞지 않는 것은?`
-         * 4번: `~에 대한 설명으로 알맞지 않은 것은?`
-         * 5번: `~이탈 시 개선조치(또는 관리 수칙)로 해당하지 않는 것은?`
-       - 치사한 미세 숫자 비틀기(예: 130~135℃를 129~134℃로 바꾸기)는 절대 금지합니다. 한계기준 수치를 선지에 쓸 때는 원문 수치를 정확히 표기하십시오.
-    3. **난이도 배분 공식 (`기본 통과형 3문항 + 변별력 심화형 1문항`):**
-       - **2~5번 중 3문항 (`"difficulty": "기본"`):** 교육을 수강한 담당자라면 명확히 골라낼 수 있도록, 모니터링 주기·즉시 작업 중지·재CIP·해당 생산분 전량 폐기·재통과·팀장/부문장 보고 등 필수 절차에 현장 핑계(`생산 일정이 급할 경우`, `육안상 깨끗해 보이면`, `일시적 이탈이면` 등)를 붙여 `"생략해도 무방하다"`, `"여과망만 교체하고 기존 생산분은 정상 출고할 수 있다"`, `"보고 없이 임의 재가동할 수 있다"` 식으로 왜곡한 오답 1개를 배치하십시오.
-       - **2~5번 중 1문항 (`"difficulty": "심화"`):** 해당 팀 매뉴얼의 **세부 상황별 분기 조건이나 선후 절차**를 정확히 숙지해야 구분할 수 있는 심화 오답을 배치하십시오. (예: 실제 온도 이탈 vs 자동온도센서 이상 시 조치 및 연락 부서 구분 / 작업 개시 전 vs 작업 종료 후 여과망 파손 시 폐기 범위 구분 / Flow diversion valve 정상 복귀 vs 미복귀·유량 기준치 초과 시 설비 분해 정비·재살균 구분 / 살균·멸균 시간 미달 폐기 vs 시간 초과 시 중앙연구소장·품질안전부문장 책임하 관능·이화학검사 판정 절차 구분 / 금속 이물 검출 vs 감도 이상·고장 시 이전 모니터링 시점 이후 생산분 분리 보관·재통과 절차 구분 등 해당 팀 데이터에 있는 실제 분기 조건 활용)
-       - 2~5번의 정답 번호(`1`~`4`)를 특정 번호에 몰리지 않게 고르게 분산하십시오.
-    4. **해설(`explanation`) 작성 규칙:**
-       - 해당 팀 CCP 매뉴얼상의 정확한 기준과 절차를 먼저 명시하고, 왜 해당 선지가 잘못되었는지 2~3문장으로 명쾌하게 해설하십시오.
+    [연간 20문항 정확 구성 비율 (1~4분기 4세트 완비)]:
+    1. **1~4번 (총 4문항 — `"q_type": "OX"`, `"difficulty": "기본(정의 O/X)"`, 정답 모두 `1`번 O 고정):**
+       - 1번(`"quarter_slot": "1분기 권장"`): 위해요소 및 한계기준 관리 목적 정의
+       - 2번(`"quarter_slot": "2분기 권장"`): 이탈 시 초동 통제 및 설비·센서 대응 목적 정의
+       - 3번(`"quarter_slot": "3분기 권장"`): 부적합 의심 생산분 격리·재검·폐기 무결성 정의
+       - 4번(`"quarter_slot": "4분기 권장"`): 이상 발생 시 즉시 보고·기록 확인·재발 방지 체계 정의
+    2. **5~16번 (총 12문항 — `"q_type": "MCQ"`, `"difficulty": "기본"`, 부정형 4지선다):**
+       - 5~7번(`1분기 권장`): 한계기준 및 정시 모니터링 주기 관련 기본 통과형 3문항
+       - 8~10번(`2분기 권장`): 이탈 시 초동 정지·밸브·센서·재CIP 관련 기본 통과형 3문항
+       - 11~13번(`3분기 권장`): 생산분 격리·재통과·폐기 범위 관련 기본 통과형 3문항
+       - 14~16번(`4분기 권장`): 현장 돌발 사례 및 팀장/부문장/유틸리티팀 보고·기록 검증 관련 기본 통과형 3문항
+    3. **17~20번 (총 4문항 — `"q_type": "MCQ"`, `"difficulty": "심화"`, 부정형 4지선다):**
+       - 17번(`1분기 권장`), 18번(`2분기 권장`), 19번(`3분기 권장`), 20번(`4분기 권장`)으로 배정하되, 매뉴얼의 세부 상황 분기(실제 이탈 vs 센서 오류, 작업 전 vs 종료 후 파손, 시간 미달 vs 초과 판정, 감도 이상 vs 고장 수리 불가 등 해당 팀 실제 분기 조건)를 정밀하게 구분해야 풀 수 있는 변별력 문항 4개를 설계하십시오.
 
     [{team_name} 전용 CCP 마스터 데이터 (대상 품목군: {sub_items_str})]:
     {team_ccp_dump_str}
 
-    반드시 아래 순수 JSON 배열(정확히 5개 객체)로만 출력하십시오 (축약 절대 금지):
+    반드시 아래 순수 JSON 배열(정확히 20개 객체)로만 출력하십시오 (축약 절대 금지):
     [
       {{
         "question_no": 1,
+        "q_type": "OX",
+        "quarter_slot": "1분기 권장",
         "difficulty": "기본(정의 O/X)",
-        "question": "다음 내용 중 '{team_name}'의 중요관리점(CCP) 공정 및 위해요소 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.",
-        "definition_box": "{team_name} CCP 공정 및 위해요소 관리 정의 1~2문장",
+        "question": "다음 내용 중 '{team_name}'의 중요관리점(CCP) 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.",
+        "definition_box": "정의 지문",
         "options": ["O", "X"],
         "answer_num": 1,
-        "explanation": "해설 문장"
+        "explanation": "해설"
       }},
       {{
-        "question_no": 2,
+        "question_no": 5,
+        "q_type": "MCQ",
+        "quarter_slot": "1분기 권장",
         "difficulty": "기본",
-        "question": "...",
+        "question": "...에 대한 설명으로 틀린 것은?",
         "definition_box": "",
         "options": ["선지1", "선지2", "선지3", "선지4"],
-        "answer_num": 3,
-        "explanation": "해설 문장"
+        "answer_num": 2,
+        "explanation": "해설"
       }}
     ]
     """
-    cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=16384)
+    cfg = types.GenerateContentConfig(temperature=0.35, max_output_tokens=32768)
     for attempt in range(3):
         try:
             resp = client.models.generate_content(model=PLANNING_MODEL, contents=prompt, config=cfg)
             raw_j = re.sub(r'^```json\s*|\s*```$', '', resp.text.strip(), flags=re.MULTILINE).strip()
             parsed = json.loads(raw_j)
-            items = normalize_quiz_items(parsed)
-            quiz_title = f"{edu_period_str} {team_name} CCP 모니터링 평가 문제"
-            ans_title = f"{team_name} CCP 평가 문제 정답 및 해설"
-            q_txt, a_txt, c_txt = format_quiz_text_bundle(quiz_title, ans_title, items)
+            pool_items = normalize_quiz_items(
+                parsed,
+                max_count=20,
+                target_ans_pattern=[3, 1, 4, 2, 2, 4, 1, 3],
+                seed_prefix=f"bank_{team_name}_{year_int}"
+            )
             return {
                 "team_name": team_name,
-                "quiz_title": quiz_title,
-                "answer_title": ans_title,
                 "scope_label": sub_items_str,
-                "items": items,
-                "questions_text": q_txt,
-                "answers_text": a_txt,
-                "combined_text": c_txt
+                "pool_items": pool_items
             }, None
         except Exception as e:
             if attempt < 2:
                 time.sleep(2)
                 continue
-            return None, f"{team_name} CCP 평가 문제 생성 오류: {e}"
-
+            return None, f"{team_name} 연간 문제은행 생성 오류: {e}"
 def render_quiz_tab_ui(is_haccp_mode, cur_period_label, cur_month_only, cur_file_tag, cur_topic_ref, today_dt):
-    """[4번 탭 전용 UI] 월간 위생교육 5문항 또는 소속 팀별 CCP 전용 5문항 출제·복사·엑셀 다운로드 화면을 렌더링합니다."""
+    """
+    [4번 탭 전용 UI]
+    - 월간 위생교육: 10·11월 기출 수준 5문항 자동 출제·복사·엑셀 다운로드
+    - 분기 HACCP 교육: [방식 1. 분기 연동 4종 각도 로테이션 즉시 출제 + 이전 기출 중복 회피] 및
+                      [방식 2. 소속 팀별 연간 20문항 문제은행 구축·엑셀 백업/복원·분기별 무중복 5문항 즉시 추첨] 하이브리드 지원
+    """
     if not is_haccp_mode:
         st.markdown(f"### 📝 월간 정기 위생교육 평가 문제 자동 출제 ({cur_period_label} · 10~11월 기출 수준 고정)")
         st.caption("출제 공식: **1번 정의형 O/X(정답 O 고정)** + **2~5번 전 문항 부정형 4지선다(기본 통과형 3문항 + 변별력 심화형 1문항)** · 치사한 숫자 말장난 배제")
@@ -3928,7 +4309,7 @@ def render_quiz_tab_ui(is_haccp_mode, cur_period_label, cur_month_only, cur_file
         if not st.session_state.get("slides_data"):
             st.info("먼저 [1번 탭]에서 이번 달 위생교육 슬라이드를 생성해 주시면, 해당 교육 내용에 100% 기반하여 5문항이 자동 출제됩니다.")
         else:
-            if st.button("🚀 이번 달 위생교육 평가 문제(5문항) 자동 출제 / 재출제", type="primary", use_container_width=True):
+            if st.button("🚀 이번 달 위생교육 평가 문제(5문항) 자동 출제 / 다른 조합으로 재출제", type="primary", use_container_width=True):
                 with st.spinner(f"확정된 {cur_period_label} 슬라이드 본문을 기반으로 10·11월 기출 수준의 5문항을 설계하고 있습니다..."):
                     q_bundle, q_err = generate_monthly_hygiene_quiz(
                         st.session_state["slides_data"],
@@ -3980,29 +4361,76 @@ def render_quiz_tab_ui(is_haccp_mode, cur_period_label, cur_month_only, cur_file
         h_q_month = st.session_state.get("hac_month", int(today_dt.month))
         h_q_period = f"{h_q_year}년 {h_q_quarter}({h_q_month}월)"
 
-        st.markdown(f"### 🛡️ 소속 팀별 CCP 모니터링 담당자 전용 평가 문제 자동 출제 ({h_q_period})")
+        st.markdown(f"### 🛡️ 소속 팀별 CCP 전용 평가 문제 하이브리드 출제 시스템 ({h_q_period})")
         st.info(
-            f"• **출제 범위 100% 격리:** PART 1 일반 이론 및 타 부서 공정은 일절 출제하지 않고, **오직 각 소속 팀이 담당하는 CCP 공정·한계기준·모니터링·이탈 시 개선조치**에서만 5문항씩 출제합니다.\n"
+            f"• **출제 범위 100% 격리:** PART 1 일반 이론 및 타 팀 공정은 일절 출제하지 않고, **오직 각 소속 팀의 CCP 공정·한계기준·모니터링·이탈 시 개선조치**에서만 출제합니다.\n"
             f"• **소속 팀 자동 묶음 (총 {len(team_groups)}개 팀):** "
             + (" / ".join([f"**{g['team_name']}**({len(g['rows_df'])}개 CCP)" for g in team_groups]) if team_groups else "활성 팀 없음")
         )
 
         if not team_groups:
             st.warning("[1번 탭] Step 2의 CCP 마스터 표에 사용여부 'Y'인 팀 데이터가 없습니다.")
-        else:
-            btn_col1, btn_col2 = st.columns([1.6, 1.0])
-            with btn_col1:
-                if st.button(f"🚀 전체 소속 팀({len(team_groups)}개 팀) CCP 전용 평가 문제 일괄 자동 출제", type="primary", use_container_width=True):
+            return
+
+        ccp_quiz_mode = st.radio(
+            "🔄 분기별 기출 중복 방지 출제 방식 선택:",
+            [
+                "방식 1. 분기별 출제 각도 자동 로테이션 (1분기 한계기준·주기 / 2분기 이탈 초동·설비 / 3분기 생산분 격리·폐기 / 4분기 현장 돌발 사례형)",
+                "방식 2. 연간 문제은행(팀당 20문항 풀) 구축 & 무중복 5문항 즉시 추첨 (1회 구축 후 엑셀 저장·재업로드로 1년 4분기 완전 무중복 운영)"
+            ],
+            index=0,
+            key="ccp_hybrid_mode_radio"
+        )
+
+        q_list = ["1분기", "2분기", "3분기", "4분기"]
+        default_rot_idx = q_list.index(h_q_quarter) if h_q_quarter in q_list else 0
+
+        # -----------------------------------------------------
+        # [방식 1] 분기별 4종 출제 각도 로테이션 + 이전 기출 회피
+        # -----------------------------------------------------
+        if "방식 1" in ccp_quiz_mode:
+            rc1, rc2 = st.columns([1.3, 1.0])
+            with rc1:
+                chosen_rot_q = st.selectbox(
+                    "적용할 출제 각도(렌즈) 선택 (상단 교육 분기와 자동 연동되며 수동 변경도 가능):",
+                    q_list,
+                    index=default_rot_idx,
+                    format_func=lambda k: QUARTER_ROTATION_PROFILES[k]["title_tag"],
+                    key="ccp_rot_lens_sel"
+                )
+            with rc2:
+                rot_var_no = int(st.session_state.get("ccp_quiz_var_counter", 1))
+                st.caption(f"현재 출제 변형 시드: **조합 #{rot_var_no}** (재출제할 때마다 정답 번호 배열과 질문 변형이 자동 회전됩니다)")
+
+            with st.expander("🚫 이전 분기 기출 문제 붙여넣기 (선택 · 입력 시 동일한 질문 및 동일 오답 함정 출제 원천 차단)"):
+                prev_avoid_input = st.text_area(
+                    "직전 분기에 출제했던 문제 텍스트를 붙여넣으시면 AI가 겹치지 않는 다른 절차·상황 각도로 출제합니다:",
+                    height=110,
+                    placeholder="예: 지난 분기 문제 텍스트 복사 후 붙여넣기 (비워두어도 분기별 Type A~D 렌즈에 따라 자동 분리 출제됩니다)",
+                    key="ccp_prev_avoid_txt"
+                )
+
+            b_c1, b_c2 = st.columns([1.6, 1.0])
+            with b_c1:
+                if st.button(f"🚀 전체 소속 팀({len(team_groups)}개 팀) [{QUARTER_ROTATION_PROFILES[chosen_rot_q]['type_code']}] 5문항 일괄 출제", type="primary", use_container_width=True):
                     if not GEMINI_API_KEY:
                         st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
                     else:
-                        prog_q = st.progress(0, text=f"총 {len(team_groups)}개 소속 팀의 CCP 전용 평가 문제를 병렬 출제하고 있습니다...")
+                        cur_v = int(st.session_state.get("ccp_quiz_var_counter", 1))
+                        prog_q = st.progress(0, text=f"총 {len(team_groups)}개 소속 팀의 [{chosen_rot_q}] 맞춤 CCP 평가 문제를 병렬 출제 중...")
                         new_bundles = dict(st.session_state.get("ccp_team_quiz_bundles") or {})
                         errs_q = []
                         done_q = 0
                         with ThreadPoolExecutor(max_workers=3) as q_exec:
                             fut_map = {
-                                q_exec.submit(generate_single_team_ccp_quiz, tg, h_q_period): tg["team_name"]
+                                q_exec.submit(
+                                    generate_single_team_ccp_quiz,
+                                    tg,
+                                    h_q_period,
+                                    chosen_rot_q,
+                                    prev_avoid_input,
+                                    cur_v
+                                ): tg["team_name"]
                                 for tg in team_groups
                             }
                             for fut in as_completed(fut_map):
@@ -4013,82 +4441,260 @@ def render_quiz_tab_ui(is_haccp_mode, cur_period_label, cur_month_only, cur_file
                                     errs_q.append(b_err)
                                 elif b_res:
                                     new_bundles[t_nm] = b_res
-                                prog_q.progress(done_q / len(team_groups), text=f"({done_q}/{len(team_groups)}) {t_nm} CCP 평가 문제 출제 완료...")
+                                prog_q.progress(done_q / len(team_groups), text=f"({done_q}/{len(team_groups)}) {t_nm} 출제 완료...")
                         prog_q.empty()
                         st.session_state["ccp_team_quiz_bundles"] = new_bundles
+                        st.session_state["ccp_quiz_var_counter"] = cur_v + 1
                         if errs_q:
                             st.warning("일부 팀 출제 중 오류 발생: " + " | ".join(errs_q))
                         else:
-                            st.success(f"🎉 총 {len(team_groups)}개 소속 팀별 CCP 평가 문제(총 {len(team_groups)*5}문항) 출제가 모두 완료되었습니다!")
+                            st.success(f"🎉 총 {len(team_groups)}개 소속 팀별 [{QUARTER_ROTATION_PROFILES[chosen_rot_q]['title_tag']}] 출제가 완료되었습니다!")
 
-            ccp_bundles_now = st.session_state.get("ccp_team_quiz_bundles") or {}
-            ordered_ready_bundles = {
-                tg["team_name"]: ccp_bundles_now[tg["team_name"]]
-                for tg in team_groups
-                if tg["team_name"] in ccp_bundles_now
-            }
+        # -----------------------------------------------------
+        # [방식 2] 연간 20문항 문제은행 풀(Pool) 구축 & 무중복 5문항 즉시 추첨
+        # -----------------------------------------------------
+        else:
+            bank_pools_state = st.session_state.get("ccp_team_bank_pools") or {}
+            bk_c1, bk_c2 = st.columns([1.3, 1.1])
+            with bk_c1:
+                if st.button(f"🏦 1단계: 전 팀 연간 문제은행(팀당 20문항 · 총 {len(team_groups)*20}문항) 일괄 신규 구축", use_container_width=True):
+                    if not GEMINI_API_KEY:
+                        st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
+                    else:
+                        prog_b = st.progress(0, text=f"총 {len(team_groups)}개 팀의 연간 20문항(1~4분기 4세트 완비) 문제은행을 구축 중입니다...")
+                        built_pools = dict(bank_pools_state)
+                        drawn_bundles = dict(st.session_state.get("ccp_team_quiz_bundles") or {})
+                        errs_b = []
+                        done_b = 0
+                        with ThreadPoolExecutor(max_workers=3) as b_exec:
+                            fut_map = {
+                                b_exec.submit(generate_team_ccp_annual_bank_pool, tg, h_q_year): tg
+                                for tg in team_groups
+                            }
+                            for fut in as_completed(fut_map):
+                                tg_obj = fut_map[fut]
+                                t_nm = tg_obj["team_name"]
+                                p_res, p_err = fut.result()
+                                done_b += 1
+                                if p_err:
+                                    errs_b.append(p_err)
+                                elif p_res:
+                                    built_pools[t_nm] = p_res
+                                    drawn_bundles[t_nm] = draw_5_quiz_from_bank_pool(
+                                        p_res["pool_items"],
+                                        quarter_key=h_q_quarter,
+                                        team_name=t_nm,
+                                        edu_period_str=h_q_period,
+                                        scope_label=p_res.get("scope_label", t_nm),
+                                        variation_no=1
+                                    )
+                                prog_b.progress(done_b / len(team_groups), text=f"({done_b}/{len(team_groups)}) {t_nm} 20문항 문제은행 구축 완료...")
+                        prog_b.empty()
+                        st.session_state["ccp_team_bank_pools"] = built_pools
+                        st.session_state["ccp_team_quiz_bundles"] = drawn_bundles
+                        st.session_state["ccp_quiz_var_counter"] = 1
+                        if errs_b:
+                            st.warning("일부 팀 문제은행 생성 오류: " + " | ".join(errs_b))
+                        else:
+                            st.success(f"🎉 전 팀 연간 문제은행(팀당 20문항) 구축 및 `{h_q_quarter}` 무중복 5문항 시험지 자동 추출이 완료되었습니다! 우측 다운로드 버튼으로 엑셀을 보관해 두세요.")
 
-            with btn_col2:
-                if ordered_ready_bundles:
-                    xl_all_teams = export_quiz_bundles_to_excel_bytes(
-                        ordered_ready_bundles,
-                        f"연세유업 {h_q_period} 팀별 CCP 검증 평가"
-                    )
-                    q_ext = "xlsx" if OPENPYXL_AVAILABLE else "csv"
-                    st.download_button(
-                        label=f"📥 전 팀 CCP 평가 통합 엑셀(.{q_ext} · 팀별 시트 분리) 다운로드",
-                        data=xl_all_teams,
-                        file_name=f"연세유업_{h_q_year}년_{h_q_quarter}_팀별_CCP평가문제_통합.{q_ext}",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
-                        use_container_width=True
-                    )
+            with bk_c2:
+                up_bank_xl = st.file_uploader(
+                    "📂 기존에 저장해 둔 연간 문제은행 엑셀(.xlsx) 불러오기 (AI 호출 없이 즉시 복원):",
+                    type=["xlsx"],
+                    key="ccp_bank_xl_loader"
+                )
+                if up_bank_xl is not None:
+                    b_sig = f"{up_bank_xl.name}_{up_bank_xl.size}"
+                    if st.session_state.get("last_bank_xl_sig") != b_sig:
+                        try:
+                            restored_pools = load_ccp_bank_pools_from_excel(up_bank_xl)
+                            if restored_pools:
+                                st.session_state["ccp_team_bank_pools"] = restored_pools
+                                st.session_state["last_bank_xl_sig"] = b_sig
+                                auto_drawn = {}
+                                for tg in team_groups:
+                                    tn = tg["team_name"]
+                                    if tn in restored_pools:
+                                        auto_drawn[tn] = draw_5_quiz_from_bank_pool(
+                                            restored_pools[tn]["pool_items"],
+                                            quarter_key=h_q_quarter,
+                                            team_name=tn,
+                                            edu_period_str=h_q_period,
+                                            scope_label=", ".join(tg["sub_items"]),
+                                            variation_no=1
+                                        )
+                                st.session_state["ccp_team_quiz_bundles"] = auto_drawn
+                                st.success(f"✅ 문제은행 복원 완료! ({len(restored_pools)}개 팀 풀 로드 및 `{h_q_quarter}` 5문항 자동 세팅됨)")
+                        except Exception as b_ex:
+                            st.error(f"문제은행 엑셀 복원 오류: {b_ex}")
 
-            if ordered_ready_bundles:
+            bank_pools_state = st.session_state.get("ccp_team_bank_pools") or {}
+            ready_pool_teams = [tg["team_name"] for tg in team_groups if tg["team_name"] in bank_pools_state]
+            if ready_pool_teams:
+                dr_c1, dr_c2, dr_c3 = st.columns([1.1, 1.1, 1.1])
+                with dr_c1:
+                    draw_q_sel = st.selectbox("문제은행에서 추출할 분기 세트:", q_list, index=default_rot_idx, key="bank_draw_q")
+                with dr_c2:
+                    if st.button(f"🎯 `{draw_q_sel}` 권장 무중복 5문항 정석 추출 (0.1초)", type="primary", use_container_width=True):
+                        drawn_now = dict(st.session_state.get("ccp_team_quiz_bundles") or {})
+                        for tg in team_groups:
+                            tn = tg["team_name"]
+                            if tn in bank_pools_state:
+                                drawn_now[tn] = draw_5_quiz_from_bank_pool(
+                                    bank_pools_state[tn]["pool_items"],
+                                    quarter_key=draw_q_sel,
+                                    team_name=tn,
+                                    edu_period_str=f"{h_q_year}년 {draw_q_sel}",
+                                    scope_label=", ".join(tg["sub_items"]),
+                                    variation_no=1
+                                )
+                        st.session_state["ccp_team_quiz_bundles"] = drawn_now
+                        st.session_state["ccp_quiz_var_counter"] = 1
+                        st.success(f"✅ 연간 문제은행에서 `{draw_q_sel}` 전용 5문항(타 분기와 중복 0%)을 추출했습니다!")
+                with dr_c3:
+                    if st.button("🎲 문제은행 내 새로운 랜덤 5문항 조합 재추첨", use_container_width=True):
+                        nxt_v = int(st.session_state.get("ccp_quiz_var_counter", 1)) + 1
+                        drawn_now = dict(st.session_state.get("ccp_team_quiz_bundles") or {})
+                        for tg in team_groups:
+                            tn = tg["team_name"]
+                            if tn in bank_pools_state:
+                                drawn_now[tn] = draw_5_quiz_from_bank_pool(
+                                    bank_pools_state[tn]["pool_items"],
+                                    quarter_key=draw_q_sel,
+                                    team_name=tn,
+                                    edu_period_str=f"{h_q_year}년 {draw_q_sel}",
+                                    scope_label=", ".join(tg["sub_items"]),
+                                    variation_no=nxt_v
+                                )
+                        st.session_state["ccp_team_quiz_bundles"] = drawn_now
+                        st.session_state["ccp_quiz_var_counter"] = nxt_v
+                        st.success(f"🎲 20문항 풀 내부에서 새로운 5문항 조합(#{nxt_v})과 새 정답 번호 배치로 재추첨했습니다!")
+
+        # -----------------------------------------------------
+        # 공통 다운로드 바 (이번 분기 5문항 팀별 시트 + 연간 20문항 문제은행 마스터 시트 통합)
+        # -----------------------------------------------------
+        ccp_bundles_now = st.session_state.get("ccp_team_quiz_bundles") or {}
+        bank_pools_now = st.session_state.get("ccp_team_bank_pools") or {}
+        ordered_ready_bundles = {
+            tg["team_name"]: ccp_bundles_now[tg["team_name"]]
+            for tg in team_groups
+            if tg["team_name"] in ccp_bundles_now
+        }
+
+        if ordered_ready_bundles:
+            st.markdown("---")
+            dl_b1, dl_b2 = st.columns(2)
+            with dl_b1:
+                xl_all_teams = export_quiz_bundles_to_excel_bytes(
+                    ordered_ready_bundles,
+                    f"연세유업 {h_q_period} 팀별 CCP 검증 평가",
+                    bank_pools_dict=bank_pools_now if bank_pools_now else None
+                )
+                q_ext = "xlsx" if OPENPYXL_AVAILABLE else "csv"
+                bank_tag_lbl = " + 연간20문항풀 시트 포함" if bank_pools_now else ""
+                st.download_button(
+                    label=f"📥 전 팀 CCP 평가 엑셀(.{q_ext} · 팀별 시트 분리{bank_tag_lbl}) 다운로드",
+                    data=xl_all_teams,
+                    file_name=f"연세유업_{h_q_year}년_{h_q_quarter}_팀별_CCP평가문제_통합.{q_ext}",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+                    use_container_width=True
+                )
+            with dl_b2:
                 all_txt_joined = ("\n\n" + ("=" * 65) + "\n\n").join(
                     [b["combined_text"] for b in ordered_ready_bundles.values()]
                 )
                 st.download_button(
-                    label="📥 전 팀 CCP 문제지 + 정답·해설 통합 텍스트(.txt) 다운로드",
+                    label="📥 전 팀 이번 분기 5문항 문제지 + 정답·해설 통합 텍스트(.txt) 다운로드",
                     data=all_txt_joined.encode("utf-8-sig"),
                     file_name=f"연세유업_{h_q_year}년_{h_q_quarter}_팀별_CCP평가문제_통합.txt",
                     mime="text/plain",
                     use_container_width=True
                 )
 
-            st.markdown("---")
-            team_subtabs = st.tabs([f"🏭 {tg['team_name']}" for tg in team_groups])
-            for idx_t, tg in enumerate(team_groups):
-                t_name = tg["team_name"]
-                with team_subtabs[idx_t]:
-                    top_c1, top_c2 = st.columns([2.2, 1.0])
-                    with top_c1:
-                        st.markdown(f"**대상 품목·공정 범위:** `{', '.join(tg['sub_items'])}` (총 {len(tg['rows_df'])}개 CCP 항목)")
-                    with top_c2:
-                        if st.button(f"🔄 {t_name} 문제만 개별 출제 / 재출제", key=f"regen_team_q_{idx_t}", use_container_width=True):
+        st.markdown("---")
+        team_subtabs = st.tabs([f"🏭 {tg['team_name']}" for tg in team_groups])
+        for idx_t, tg in enumerate(team_groups):
+            t_name = tg["team_name"]
+            with team_subtabs[idx_t]:
+                top_c1, top_c2 = st.columns([2.1, 1.1])
+                with top_c1:
+                    pool_cnt_info = len(bank_pools_now[t_name]["pool_items"]) if t_name in bank_pools_now else 0
+                    pool_badge = f" · 🏦 문제은행 {pool_cnt_info}문항 보유 중" if pool_cnt_info else ""
+                    st.markdown(f"**대상 품목·공정 범위:** `{', '.join(tg['sub_items'])}` (총 {len(tg['rows_df'])}개 CCP{pool_badge})")
+                with top_c2:
+                    if "방식 1" in ccp_quiz_mode:
+                        if st.button(f"🔄 {t_name} 다른 각도·조합으로 개별 재출제", key=f"regen_team_q_{idx_t}", use_container_width=True):
                             if not GEMINI_API_KEY:
                                 st.error("API 키를 확인해주세요.")
                             else:
-                                with st.spinner(f"{t_name} 전용 CCP 평가 문제 5문항을 새로 출제하고 있습니다..."):
-                                    one_res, one_err = generate_single_team_ccp_quiz(tg, h_q_period)
+                                nxt_v = int(st.session_state.get("ccp_quiz_var_counter", 1)) + 1
+                                rot_q_cur = st.session_state.get("ccp_rot_lens_sel", h_q_quarter)
+                                prev_av_cur = st.session_state.get("ccp_prev_avoid_txt", "")
+                                prev_self = (st.session_state.get("ccp_team_quiz_bundles") or {}).get(t_name, {}).get("questions_text", "")
+                                combined_avoid = f"{prev_av_cur}\n{prev_self}".strip()
+                                with st.spinner(f"{t_name} 전용 CCP 평가 문제를 직전 문항과 겹치지 않게 새로 출제 중..."):
+                                    one_res, one_err = generate_single_team_ccp_quiz(
+                                        tg, h_q_period, rot_q_cur, combined_avoid, nxt_v
+                                    )
                                 if one_err:
                                     st.error(one_err)
                                 elif one_res:
                                     st.session_state["ccp_team_quiz_bundles"][t_name] = one_res
+                                    st.session_state["ccp_quiz_var_counter"] = nxt_v
+                                    st.rerun()
+                    else:
+                        if st.button(f"🏦 {t_name} 20문항 문제은행 개별 구축 / 갱신", key=f"regen_bank_q_{idx_t}", use_container_width=True):
+                            if not GEMINI_API_KEY:
+                                st.error("API 키를 확인해주세요.")
+                            else:
+                                with st.spinner(f"{t_name} 연간 20문항 문제은행을 구축하고 있습니다..."):
+                                    p_res, p_err = generate_team_ccp_annual_bank_pool(tg, h_q_year)
+                                if p_err:
+                                    st.error(p_err)
+                                elif p_res:
+                                    if "ccp_team_bank_pools" not in st.session_state or st.session_state["ccp_team_bank_pools"] is None:
+                                        st.session_state["ccp_team_bank_pools"] = {}
+                                    st.session_state["ccp_team_bank_pools"][t_name] = p_res
+                                    dq_cur = st.session_state.get("bank_draw_q", h_q_quarter)
+                                    st.session_state["ccp_team_quiz_bundles"][t_name] = draw_5_quiz_from_bank_pool(
+                                        p_res["pool_items"],
+                                        quarter_key=dq_cur,
+                                        team_name=t_name,
+                                        edu_period_str=f"{h_q_year}년 {dq_cur}",
+                                        scope_label=", ".join(tg["sub_items"]),
+                                        variation_no=1
+                                    )
                                     st.rerun()
 
-                    t_bundle = (st.session_state.get("ccp_team_quiz_bundles") or {}).get(t_name)
-                    if not t_bundle:
-                        st.caption(f"아직 `{t_name}` 평가 문제가 생성되지 않았습니다. 상단의 일괄 출제 또는 우측 개별 출제 버튼을 눌러주세요.")
-                    else:
-                        qc_l, qc_r = st.columns(2)
-                        with qc_l:
-                            st.markdown(f"#### 📋 [{t_name}] 담당자 배포용 문제지")
-                            st.code(t_bundle["questions_text"], language="text")
-                        with qc_r:
-                            st.markdown(f"#### ✅ [{t_name}] 정답 및 상세 해설")
-                            st.code(t_bundle["answers_text"], language="text")
+                t_bundle = (st.session_state.get("ccp_team_quiz_bundles") or {}).get(t_name)
+                if not t_bundle:
+                    st.caption(f"아직 `{t_name}` 시험지가 생성되지 않았습니다. 상단 일괄 출제 또는 우측 개별 버튼을 눌러주세요.")
+                else:
+                    if t_bundle.get("rotation_tag"):
+                        st.caption(f"🎯 적용된 출제 기준: **{t_bundle['rotation_tag']}**")
+                    qc_l, qc_r = st.columns(2)
+                    with qc_l:
+                        st.markdown(f"#### 📋 [{t_name}] 담당자 배포용 문제지 (5문항)")
+                        st.code(t_bundle["questions_text"], language="text")
+                    with qc_r:
+                        st.markdown(f"#### ✅ [{t_name}] 정답 및 상세 해설")
+                        st.code(t_bundle["answers_text"], language="text")
+
+                if t_name in bank_pools_now:
+                    with st.expander(f"🏦 [{t_name}] 보유 중인 연간 20문항 문제은행 전체 목록 확인"):
+                        pool_rows_disp = []
+                        for p_it in bank_pools_now[t_name]["pool_items"]:
+                            pool_rows_disp.append({
+                                "번호": p_it["question_no"],
+                                "권장 분기": p_it.get("quarter_slot", ""),
+                                "난이도": p_it.get("difficulty", ""),
+                                "질문": p_it["question"],
+                                "정답": "(1) O" if p_it.get("q_type") == "OX" else f"({p_it['answer_num']})"
+                            })
+                        st.dataframe(pd.DataFrame(pool_rows_disp), use_container_width=True, hide_index=True)
 # ==========================================
-# [12] 메인 애플리케이션 UI (좌측 사이드바: 월간 위생교육 ↔ 분기 HACCP 교육 모드 전환 + 4번 평가 문제 탭)
+# [12] 메인 애플리케이션 UI (좌측 사이드바: 월간 위생교육 ↔ 분기 HACCP 교육 모드 전환 + 4번 하이브리드 평가 문제 탭)
 # ==========================================
 def main():
     st.markdown(custom_theme_css, unsafe_allow_html=True)
@@ -4098,13 +4704,14 @@ def main():
         "custom_font_paths", "leader_photos", "intro_full_slide_bytes",
         "intro_extracted_raw_text", "last_intro_file_sig",
         "ccp_master_df", "last_ccp_excel_sig", "active_edu_meta",
-        "hygiene_quiz_bundle", "ccp_team_quiz_bundles"
+        "hygiene_quiz_bundle", "ccp_team_quiz_bundles",
+        "ccp_team_bank_pools", "ccp_quiz_var_counter", "last_bank_xl_sig"
     ]:
         if key not in st.session_state:
-            if key == "custom_font_paths":
+            if key in ("custom_font_paths", "ccp_team_quiz_bundles", "ccp_team_bank_pools"):
                 st.session_state[key] = {}
-            elif key == "ccp_team_quiz_bundles":
-                st.session_state[key] = {}
+            elif key == "ccp_quiz_var_counter":
+                st.session_state[key] = 1
             elif key == "leader_photos":
                 st.session_state[key] = load_default_leader_photos_from_repo()
             elif key == "ccp_master_df":
@@ -4133,7 +4740,7 @@ def main():
                 "🛡️ 분기별 HACCP·CCP 정기교육"
             ],
             index=0,
-            help="월간 위생교육(당부말씀·본론·이벤트·월간 평가문제)과 분기별 HACCP 교육(PART 1 이론 + PART 2 팀별 CCP 엑셀 연동 + 소속 팀별 CCP 전용 평가문제)을 전환합니다."
+            help="월간 위생교육(당부말씀·본론·이벤트·월간 평가문제)과 분기별 HACCP 교육(PART 1 이론 + PART 2 팀별 CCP 엑셀 연동 + 분기 로테이션/문제은행 평가문제)을 전환합니다."
         )
         is_haccp_mode = ("HACCP" in course_mode)
 
@@ -4271,8 +4878,8 @@ def main():
 
     # --- 상단 헤더 배너 ---
     if is_haccp_mode:
-        st.markdown("<h1>🛡️ 연세유업 AI 분기 HACCP·CCP 교육 스튜디오 <span style='font-size:0.45em; color:#0369a1;'>(PART 1 이론 · PART 2 엑셀 직결 · 소속 팀별 CCP 평가 출제)</span></h1>", unsafe_allow_html=True)
-        st.markdown("**PART 1 분기별 맞춤 HACCP 이론**, **PART 2 팀·품목별 CCP 모니터링 6열 마스터 표**, 그리고 **소속 팀별 CCP 전용 평가 문제(5문항)**까지 원스톱으로 완성합니다.")
+        st.markdown("<h1>🛡️ 연세유업 AI 분기 HACCP·CCP 교육 스튜디오 <span style='font-size:0.45em; color:#0369a1;'>(PART 1 이론 · PART 2 엑셀 직결 · 분기 로테이션/문제은행 출제)</span></h1>", unsafe_allow_html=True)
+        st.markdown("**PART 1 분기별 맞춤 HACCP 이론**, **PART 2 팀·품목별 CCP 모니터링 6열 마스터 표**, 그리고 **소속 팀별 CCP 하이브리드 평가 문제(분기 각도 로테이션 & 20문항 문제은행)**까지 원스톱으로 완성합니다.")
     else:
         st.markdown("<h1>🧼 연세유업 AI 월간 위생교육 스튜디오 <span style='font-size:0.45em; color:#64748b;'>(중저음 남성 고정 · 통일형 스마트 폰트 · 5문항 자동 출제)</span></h1>", unsafe_allow_html=True)
         st.markdown(f"유료 Gemini API 단일 연결로 **`{MANDATORY_OPENING_LINE}` 중저음 남성 오프닝 고정**, **잘림 0% 슬라이드**, **10~15분 대본**, **10·11월 기출 수준 5문항 평가 문제**를 원클릭 제작합니다.")
@@ -4284,7 +4891,7 @@ def main():
         "1. 교육 연도·월·목표 시간(10~15분) & 당부말씀 설정"
     )
     tab4_title = (
-        "4. 소속 팀별 CCP 전용 평가 문제(5문항) 자동 출제"
+        "4. 소속 팀별 CCP 하이브리드 평가 문제 (로테이션 & 문제은행)"
         if is_haccp_mode else
         "4. 월간 위생교육 평가 문제(5문항) 자동 출제"
     )
@@ -4792,7 +5399,7 @@ def main():
             st.markdown("---")
 
             st.markdown("### 📊 Step 2. [PART 02] 팀·품목별 CCP 모니터링 마스터 표 관리 (엑셀 연동 & 소속 팀별 평가 문제 직결)")
-            st.caption("동일한 **[슬라이드_순서]**와 **[팀_품목명]**은 한 슬라이드 표에 병합되며, **[4번 탭]**에서는 괄호 앞 **소속 팀 단위**(예: `유제품가공팀`, `상온제품가공1팀` 등)로 묶여 각 팀 전용 CCP 평가 문제 5문항이 출제됩니다.")
+            st.caption("동일한 **[슬라이드_순서]**와 **[팀_품목명]**은 한 슬라이드 표에 병합되며, **[4번 탭]**에서는 괄호 앞 **소속 팀 단위**(예: `유제품가공팀`, `상온제품가공1팀` 등)로 묶여 분기 로테이션 또는 연간 문제은행 평가 문제가 출제됩니다.")
 
             col_ex1, col_ex2, col_ex3 = st.columns([1.4, 1.0, 0.8])
             with col_ex1:
@@ -4810,6 +5417,7 @@ def main():
                                 st.session_state["ccp_master_df"] = loaded_df
                                 st.session_state["last_ccp_excel_sig"] = ex_sig
                                 st.session_state["ccp_team_quiz_bundles"] = {}
+                                st.session_state["ccp_team_bank_pools"] = {}
                                 st.success(f"✅ `{uploaded_ccp_excel.name}` 로드 완료! (총 {len(loaded_df)}개 CCP 행 반영됨)")
                             else:
                                 st.warning("업로드된 파일에서 유효한 CCP 데이터 행을 찾지 못했습니다.")
@@ -4835,6 +5443,7 @@ def main():
                     st.session_state["ccp_master_df"] = get_default_ccp_master_df()
                     st.session_state["last_ccp_excel_sig"] = None
                     st.session_state["ccp_team_quiz_bundles"] = {}
+                    st.session_state["ccp_team_bank_pools"] = {}
                     st.rerun()
 
             with st.expander("➕ 새 팀(신규 슬라이드) 또는 기존 팀 내 신규 CCP 행 빠르게 추가하기"):
@@ -5099,7 +5708,7 @@ def main():
                             "file_tag": f"{h_year}년_{h_quarter}_{h_month}월_HACCP교육",
                             "topic": part1_topic
                         }
-                        st.success(f"🎉 총 {len(all_haccp_slides)}장 생성 완료! (순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭] 미리보기 및 [4번 탭] 소속 팀별 CCP 평가 문제를 확인하세요.")
+                        st.success(f"🎉 총 {len(all_haccp_slides)}장 생성 완료! (순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭] 미리보기 및 [4번 탭] 소속 팀별 하이브리드 CCP 평가 문제를 확인하세요.")
 
     meta_now = st.session_state.get("active_edu_meta") or {}
     cur_period_label = meta_now.get("period_str", f"{today_dt.year}년 {today_dt.month}월")
@@ -5322,7 +5931,7 @@ def main():
                 )
 
     # ==========================================
-    # 탭 4: 정기 평가 문제(5문항) 자동 출제 (월간 위생교육 vs 소속 팀별 CCP 전용)
+    # 탭 4: 정기 평가 문제(5문항) 자동 출제 (월간 위생교육 vs 소속 팀별 하이브리드 CCP 전용)
     # ==========================================
     with tab4:
         render_quiz_tab_ui(
