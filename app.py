@@ -4750,11 +4750,11 @@ def main():
         st.info(f"• **연결 방식:** `{key_type_label}`\n• **기획·대본·출제:** `{PLANNING_MODEL}`\n• **3D 맞춤 도면:** `{VISUAL_OMNI_MODEL}`")
 
         st.markdown("---")
-        st.header("🎙️ 중저음 남성 성우 & 대화 모드 설정")
+        st.header("🎙️ 남녀 2인 대담 & 중저음 남성 성우 설정")
         tts_engine = st.radio(
-            "음성 합성 엔진 선택 (하이톤·여성 보이스 완전 제외)",
+            "음성 합성 엔진 선택 (하이톤 남성 Puck 제외 · 남녀 2인 대담 중심)",
             [
-                "Gemini Native TTS (NotebookLM 동일 계열 · 중저음 남성)",
+                "Gemini Native TTS (NotebookLM 동일 계열 · 남녀 2인 대담 추천)",
                 "Edge Neural TTS (보조 중저음 남성 신경망 성우)",
                 "OpenAI TTS (ChatGPT 중저음 남성 성우)"
             ],
@@ -4762,7 +4762,7 @@ def main():
         )
 
         gemini_voice = "Charon"
-        gemini_partner_voice = "Orus"
+        gemini_partner_voice = "Aoede"
         gemini_dialogue = True
         openai_model = "gpt-4o-mini-tts"
         openai_voice = "onyx"
@@ -4772,13 +4772,16 @@ def main():
 
         if "Gemini" in tts_engine:
             gemini_voice_map = {
-                "🎙️ NotebookLM 2인 남성 대담 (중저음 진행 Charon + 단정한 남성 파트너 Orus - 추천)": ("Charon", "Orus", True, "ko-KR-HyunsuMultilingualNeural"),
-                "🎙️ NotebookLM 2인 현장 대담 (중저음 진행 Charon + 힘 있는 남성 파트너 Fenrir)": ("Charon", "Fenrir", True, "ko-KR-HyunsuMultilingualNeural"),
-                "Charon 단독 (신뢰감 있고 차분한 중저음 남성 강사 - 단독 추천)": ("Charon", "Orus", False, "ko-KR-HyunsuMultilingualNeural"),
-                "Orus 단독 (단정하고 안정감 있는 남성 아나운서톤)": ("Orus", "Charon", False, "ko-KR-InJoonNeural"),
-                "Fenrir 단독 (힘 있고 명확한 현장 브리핑 남성 강사)": ("Fenrir", "Charon", False, "ko-KR-InJoonNeural")
+                "🎙️ 남녀 2인 정석 대담 (중저음 남성 Charon + 차분한 여성 Aoede - 기본 추천)": ("Charon", "Aoede", True, "ko-KR-HyunsuMultilingualNeural"),
+                "🎙️ 남녀 2인 명쾌 대담 (중저음 남성 Charon + 또렷한 여성 Kore - 수치 전달 우수)": ("Charon", "Kore", True, "ko-KR-HyunsuMultilingualNeural"),
+                "🎙️ 남녀 2인 아나운서 대담 (단정한 남성 Orus + 차분한 여성 Aoede)": ("Orus", "Aoede", True, "ko-KR-InJoonNeural"),
+                "🎙️ 남녀 2인 현장 강조 대담 (힘 있는 남성 Fenrir + 안정감 여성 Leda)": ("Fenrir", "Leda", True, "ko-KR-InJoonNeural"),
+                "🎙️ 남성 2인 대담 (중저음 남성 Charon + 단정한 남성 파트너 Orus)": ("Charon", "Orus", True, "ko-KR-HyunsuMultilingualNeural"),
+                "Charon 단독 (신뢰감 있고 차분한 중저음 남성 강사 - 1인 추천)": ("Charon", "Aoede", False, "ko-KR-HyunsuMultilingualNeural"),
+                "Orus 단독 (단정하고 안정감 있는 남성 아나운서톤)": ("Orus", "Aoede", False, "ko-KR-InJoonNeural"),
+                "Fenrir 단독 (힘 있고 명확한 현장 브리핑 남성 강사)": ("Fenrir", "Aoede", False, "ko-KR-InJoonNeural")
             }
-            chosen_g_label = st.selectbox("중저음·안정감 남성 보이스 선택", list(gemini_voice_map.keys()), index=0)
+            chosen_g_label = st.selectbox("2인 남녀 대담 / 중저음 남성 보이스 조합 선택", list(gemini_voice_map.keys()), index=0)
             gemini_voice, gemini_partner_voice, gemini_dialogue, edge_voice = gemini_voice_map[chosen_g_label]
         elif "OpenAI" in tts_engine:
             openai_key_input = st.text_input("OpenAI API Key", value=DEFAULT_OPENAI_KEY, type="password").strip().strip('"').strip("'")
@@ -4818,13 +4821,13 @@ def main():
             "speed": voice_speed
         }
 
-        if st.button("🔊 선택한 중저음 남성 / 2인 남성 대담 미리듣기", use_container_width=True):
+        if st.button("🔊 선택한 2인 남녀 대담 / 성우 오프닝 미리듣기", use_container_width=True):
             with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp_aud:
                 sample_path = tmp_aud.name
             edu_sample_word = "분기별 정기 HACCP 및 CCP 모니터링 교육" if is_haccp_mode else "월간 정기 위생교육"
             sample_txt = (
                 f"진행자: {MANDATORY_OPENING_LINE} 오늘 {edu_sample_word}도 현장에서 꼭 필요한 핵심만 귀에 쏙쏙 들어오게 함께 살펴보겠습니다.\n"
-                "파트너: 네, 반갑습니다! 작업 현장에서 바로 실천할 수 있는 핵심 기준들을 알기 쉽게 짚어드리겠습니다."
+                "파트너: 네, 반갑습니다! 작업 현장에서 바로 실천할 수 있는 핵심 기준들을 질문과 대화로 알기 쉽게 짚어드리겠습니다."
                 if gemini_dialogue else
                 f"{MANDATORY_OPENING_LINE} 연세유업 아산공장 임직원 여러분, 이번 {edu_sample_word}을 차분하고 명확하게 시작해 보겠습니다."
             )
@@ -4840,8 +4843,6 @@ def main():
                     os.remove(sample_path)
                 except Exception:
                     pass
-
-        st.markdown("---")
         st.header("🎨 슬라이드 테마 설정")
         theme_mode = st.radio(
             "슬라이드 디자인 테마",
