@@ -3509,7 +3509,586 @@ def expand_scripts_for_target_duration(
     return slides_data
 
 # ==========================================
-# [12] 메인 애플리케이션 UI (좌측 사이드바: 월간 위생교육 ↔ 분기 HACCP 교육 모드 전환)
+# [11-B] 정기 평가 문제(5문항) 자동 출제 & 소속 팀별 CCP 전용 검증 엔진
+# ==========================================
+QUIZ_STYLE_ANCHOR_EXAMPLES = """
+[연세유업 10월·11월 실제 기출 표본 — 문체·선지 길이·난이도·해설 톤 절대 기준]:
+- 1번 표본 (정의형 O/X, 정답 무조건 (1) O):
+  질문: 다음 내용 중 '시설·설비, 용수 및 보관·운송 관리'에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.
+  정의지문: 시설·설비, 용수 및 보관·운송 관리는 HACCP 선행요건 프로그램의 핵심 축으로, 설비 결함이나 수질 오염, 보관·운송 중 온도 이탈을 사전에 차단하여 최종 제품의 안전성을 확보하는 필수 관리 기준이다.
+  정답: (1) O
+  해설: 시설·설비, 용수, 보관·운송 관리는 HACCP 선행요건 프로그램의 핵심 축이자 제품 안전성을 보증하는 필수 관리 기준입니다. 설명에 틀린 부분이 없으므로 정답은 O입니다.
+
+- 기본 통과형 4지선다 표본 (필수·금지 수칙을 상황적 핑계로 예외 허용/생략 무방이라 왜곡):
+  질문: 제조시설 및 설비의 위생 관리에 대한 설명으로 틀린 것은?
+  (1) 식품과 직접 접촉하는 표면은 스테인리스스틸(STS) 등 공인된 식품용 적합 재질을 의무적으로 사용해야 한다.
+  (2) 나무 재질이나 일반 목공용 장갑, 비식품용 붉은 고무통은 미생물 번식 및 이물 우려로 현장에서 엄격히 금지된다.
+  (3) 장기 미사용 유휴설비는 세척·소독 후 청결 비닐로 랩핑하고 식별표를 부착하여 보관해야 한다.
+  (4) 설비 유지보수 시 작업이 급할 경우에는 일반 공업용 윤활유를 임시로 사용해도 무방하다.
+  정답: (4)
+  해설: 설비 유지보수 시에는 오염을 방지하기 위해 반드시 식품용 윤활유만 지정하여 관리·사용해야 합니다. 작업이 급하다는 이유로 일반 공업용 윤활유를 임시 사용하는 것은 절대 허용되지 않습니다. (필수 의무 규정을 조건부 임시 허용으로 왜곡한 오답)
+"""
+
+def extract_base_team_name(team_item_str):
+    """'유제품가공팀(우유)', '상온제품가공1팀[두유, 음료]' 등에서 괄호 앞 순수 소속 팀명('유제품가공팀', '상온제품가공1팀')만 추출합니다."""
+    s = str(team_item_str).strip()
+    if not s:
+        return ""
+    base = re.split(r'[\(\[（【]', s)[0].strip()
+    return base if base else s
+
+def group_active_ccp_by_base_team(ccp_df):
+    """사용여부 'Y'인 CCP 마스터 데이터를 소속 팀 단위로 묶어 반환합니다."""
+    if ccp_df is None or ccp_df.empty:
+        return []
+    active_df = ccp_df[ccp_df["사용여부"].astype(str).str.upper() != "N"].copy()
+    if active_df.empty:
+        return []
+    active_df["슬라이드_순서"] = pd.to_numeric(active_df["슬라이드_순서"], errors="coerce").fillna(99).astype(int)
+    active_df = active_df.sort_values(by=["슬라이드_순서"], kind="mergesort")
+    active_df["_base_team"] = active_df["팀_품목명"].apply(extract_base_team_name)
+
+    team_order = []
+    for bt in active_df["_base_team"].tolist():
+        if bt and bt not in team_order:
+            team_order.append(bt)
+
+    grouped_list = []
+    for bt in team_order:
+        sub = active_df[active_df["_base_team"] == bt].drop(columns=["_base_team"]).reset_index(drop=True)
+        items = list(dict.fromkeys([str(x).strip() for x in sub["팀_품목명"].tolist() if str(x).strip()]))
+        grouped_list.append({
+            "team_name": bt,
+            "sub_items": items,
+            "rows_df": sub
+        })
+    return grouped_list
+
+def normalize_quiz_items(raw_items):
+    """AI가 생성한 5문항 JSON 배열을 10·11월 표준 양식에 맞게 정제·검증합니다."""
+    cleaned = []
+    for idx, item in enumerate(raw_items[:5], start=1):
+        q_txt = re.sub(r'^\d+[\.\)]\s*', '', str(item.get("question", "")).strip())
+        def_box = str(item.get("definition_box", "")).strip().strip("[").strip("]").strip()
+        raw_opts = item.get("options", [])
+        opts = []
+        for opt in raw_opts:
+            o_clean = re.sub(r'^\(\d+\)\s*|^\d+[\.\)]\s*', '', str(opt).strip())
+            opts.append(o_clean)
+
+        if idx == 1:
+            opts = ["O", "X"]
+            ans_num = 1
+            diff_tag = "기본(정의 O/X)"
+        else:
+            while len(opts) < 4:
+                opts.append(f"선택지 {len(opts) + 1}")
+            opts = opts[:4]
+            try:
+                ans_num = int(re.sub(r'[^0-9]', '', str(item.get("answer_num", 1))) or 1)
+            except Exception:
+                ans_num = 1
+            ans_num = max(1, min(4, ans_num))
+            diff_tag = str(item.get("difficulty", "기본")).strip() or "기본"
+
+        exp_txt = re.sub(r'^-\s*해설\s*:\s*|^해설\s*:\s*', '', str(item.get("explanation", "")).strip())
+        cleaned.append({
+            "question_no": idx,
+            "question": q_txt,
+            "definition_box": def_box if idx == 1 else "",
+            "options": opts,
+            "answer_num": ans_num,
+            "difficulty": diff_tag,
+            "explanation": exp_txt
+        })
+    return cleaned
+
+def format_quiz_text_bundle(quiz_title, answer_title, quiz_items):
+    """10월·11월 정기 평가 문제 양식과 동일한 문제지 / 정답·해설지 / 통합본 텍스트를 반환합니다."""
+    q_lines = [f"[{quiz_title}]"]
+    a_lines = [f"[{answer_title}]"]
+
+    for item in quiz_items:
+        q_no = item["question_no"]
+        q_lines.append(f"{q_no}. {item['question']}")
+        if q_no == 1 and item.get("definition_box"):
+            q_lines.append(f"[{item['definition_box']}]")
+        for opt_i, opt_txt in enumerate(item["options"], start=1):
+            q_lines.append(f"({opt_i}) {opt_txt}")
+        q_lines.append("")
+
+        if q_no == 1:
+            a_lines.append("1. 정답: (1) O")
+        else:
+            a_lines.append(f"{q_no}. 정답: ({item['answer_num']})")
+        a_lines.append(f"- 해설: {item['explanation']}")
+
+    questions_only_text = "\n".join(q_lines).strip()
+    answers_only_text = "\n".join(a_lines).strip()
+    combined_text = f"{questions_only_text}\n\n{answers_only_text}"
+    return questions_only_text, answers_only_text, combined_text
+
+def export_quiz_bundles_to_excel_bytes(quiz_bundles_dict, report_header_title):
+    """출제된 평가 문제 세트(단일 월간 위생교육 또는 소속 팀별 CCP 전체 세트)를 시트별 엑셀(.xlsx)로 내보냅니다."""
+    if not OPENPYXL_AVAILABLE:
+        rows_csv = []
+        for b_key, b_val in quiz_bundles_dict.items():
+            for it in b_val.get("items", []):
+                rows_csv.append({
+                    "구분": b_key,
+                    "문항번호": it["question_no"],
+                    "난이도": it.get("difficulty", ""),
+                    "문제": it["question"],
+                    "정의지문": it.get("definition_box", ""),
+                    "선지": " / ".join([f"({i+1}) {o}" for i, o in enumerate(it["options"])]),
+                    "정답": "(1) O" if it["question_no"] == 1 else f"({it['answer_num']})",
+                    "해설": it["explanation"]
+                })
+        return pd.DataFrame(rows_csv).to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
+
+    out = io.BytesIO()
+    wb = openpyxl.Workbook()
+    default_ws = wb.active
+
+    navy_fill = XlPatternFill("solid", fgColor="1E3A5F")
+    slate_fill = XlPatternFill("solid", fgColor="334E68")
+    ans_fill = XlPatternFill("solid", fgColor="FEF2F2")
+    zebra_fill = XlPatternFill("solid", fgColor="F8FAFC")
+    white_fill = XlPatternFill("solid", fgColor="FFFFFF")
+    thin = XlSide(style="thin", color="CBD5E1")
+    border_all = XlBorder(left=thin, right=thin, top=thin, bottom=thin)
+
+    used_sheet_names = set()
+    for idx_b, (bundle_key, bundle_data) in enumerate(quiz_bundles_dict.items()):
+        safe_sname = re.sub(r'[\\/*?:\[\]]', '_', str(bundle_key))[:28] or f"평가문제_{idx_b+1}"
+        while safe_sname in used_sheet_names:
+            safe_sname = f"{safe_sname[:25]}_{idx_b+1}"
+        used_sheet_names.add(safe_sname)
+
+        ws = default_ws if idx_b == 0 else wb.create_sheet(title=safe_sname)
+        ws.title = safe_sname
+
+        ws.merge_cells("A1:G1")
+        ws["A1"] = f"{report_header_title} — {bundle_data.get('quiz_title', bundle_key)}"
+        ws["A1"].font = XlFont(name="맑은 고딕", size=13, bold=True, color="FFFFFF")
+        ws["A1"].fill = navy_fill
+        ws["A1"].alignment = XlAlignment(horizontal="left", vertical="center", indent=1)
+        ws.row_dimensions[1].height = 32
+
+        cols = ["문항", "난이도", "문제 및 정의 지문", "보기 (1)~(4)", "정답", "상세 해설", "대상 범위"]
+        ws.row_dimensions[2].height = 26
+        for c_i, cname in enumerate(cols, start=1):
+            c = ws.cell(row=2, column=c_i, value=cname)
+            c.font = XlFont(name="맑은 고딕", size=10, bold=True, color="FFFFFF")
+            c.fill = slate_fill
+            c.alignment = XlAlignment(horizontal="center", vertical="center")
+            c.border = border_all
+
+        items = bundle_data.get("items", [])
+        scope_str = bundle_data.get("scope_label", bundle_key)
+        for r_offset, it in enumerate(items):
+            r_num = 3 + r_offset
+            q_full = it["question"]
+            if it["question_no"] == 1 and it.get("definition_box"):
+                q_full = f"{q_full}\n\n[{it['definition_box']}]"
+            opts_joined = "\n".join([f"({i+1}) {o}" for i, o in enumerate(it["options"])])
+            ans_disp = "(1) O" if it["question_no"] == 1 else f"({it['answer_num']})"
+
+            row_vals = [it["question_no"], it.get("difficulty", "기본"), q_full, opts_joined, ans_disp, it["explanation"], scope_str]
+            bg = zebra_fill if r_offset % 2 == 1 else white_fill
+            for c_i, val in enumerate(row_vals, start=1):
+                cell = ws.cell(row=r_num, column=c_i, value=val)
+                cell.border = border_all
+                cell.fill = ans_fill if c_i == 5 else bg
+                is_center = c_i in (1, 2, 5, 7)
+                cell.alignment = XlAlignment(horizontal="center" if is_center else "left", vertical="center", wrap_text=True)
+                cell.font = XlFont(
+                    name="맑은 고딕",
+                    size=10 if c_i != 5 else 11,
+                    bold=(c_i in (1, 5)),
+                    color="B91C1C" if c_i == 5 else "1E293B"
+                )
+            ws.row_dimensions[r_num].height = 104 if it["question_no"] > 1 else 84
+
+        widths = [8, 14, 48, 54, 11, 56, 26]
+        for c_i, w in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(c_i)].width = w
+
+    wb.save(out)
+    out.seek(0)
+    return out.getvalue()
+
+def generate_monthly_hygiene_quiz(slides_data, edu_month_label, topic):
+    """[월간 정기 위생교육 전용] 확정된 본론 슬라이드 내용만 기반으로 10·11월 동일 수준의 5문항을 출제합니다."""
+    client = get_genai_client(GEMINI_API_KEY)
+    body_slides = [
+        s for s in (slides_data or [])
+        if s.get("layout") not in ("INTRO_1TOP_3BOT", "INTRO_4GRID", "OUTRO_EVENT")
+    ]
+    slides_dump = []
+    for idx, s in enumerate(body_slides, start=1):
+        cards_str = json.dumps(s.get("cards", []), ensure_ascii=False)
+        tbl_str = json.dumps({"headers": s.get("table_headers", []), "rows": s.get("table_rows", [])}, ensure_ascii=False)
+        slides_dump.append(
+            f"[슬라이드 {idx}: {s.get('title', '')}]\n"
+            f"- 요약/본문: {s.get('content', '')} / {s.get('bottom_summary', '')}\n"
+            f"- 카드: {cards_str}\n"
+            f"- 표: {tbl_str}\n"
+            f"- 대본: {s.get('script', '')}"
+        )
+    joined_source = "\n\n".join(slides_dump)
+
+    prompt = f"""
+    당신은 연세유업 아산공장 식품안전팀의 월간 정기 위생교육 평가 출제 위원입니다.
+    아래 제공된 '{edu_month_label} 정기 위생교육 ({topic})' 슬라이드 및 대본 내용만을 100% 근거로 삼아, 정확히 **5문항**의 평가 문제와 정답·해설을 출제하십시오.
+    (슬라이드에 없는 외부 법조항이나 임의의 수치를 절대 추정·창작하지 마십시오.)
+
+    {QUIZ_STYLE_ANCHOR_EXAMPLES}
+
+    [절대 출제 규칙 — 10월·11월 기출 수준 100% 고정]:
+    1. **1번 문항 (핵심 정의 O/X 고정):**
+       - `question`: "다음 내용 중 '{topic}'에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오." 형태로 작성하십시오.
+       - `definition_box`: 이번 교육 주제의 목적과 핵심 정의를 틀린 부분 없이 정확하고 완결된 1~2문장으로 작성하십시오.
+       - `options`: ["O", "X"], `answer_num`: 반드시 `1` (정답은 무조건 (1) O 고정).
+    2. **2~5번 문항 (전 문항 4지선다 부정형 질문 고정):**
+       - 응시자가 4개 지문을 끝까지 읽으며 자연스럽게 학습하도록 2~5번 모두 부정형으로 질문하고, 질문 어미를 아래 4종으로 고르게 배분하십시오:
+         * 2번: `~에 대한 설명으로 틀린 것은?`
+         * 3번: `~에 대한 설명으로 맞지 않는 것은?`
+         * 4번: `~에 대한 설명으로 알맞지 않은 것은?`
+         * 5번: `~관리 수칙으로 해당하지 않는 것은?`
+       - 치사한 숫자·단어 말장난(예: 540 Lux를 520 Lux로 바꾸기 등)은 절대 금지합니다.
+    3. **난이도 배분 공식 (`기본 통과형 3문항 + 변별력 심화형 1문항`):**
+       - **2~5번 중 3문항 (`"difficulty": "기본"`):** 교육을 정상 수강한 직원이면 누구나 통과할 수 있도록, 필수 의무·절대 금지 수칙에 현장 핑계(`작업이 급할 경우`, `적재 공간이 부족할 경우`, `외부 날씨가 추울 때`, `냄새가 심할 경우`, `즉시 치울 수만 있다면` 등)를 붙여 `"예외적으로 허용된다"`, `"임시로 사용해도 무방하다"`, `"점검을 생략해도 된다"` 식으로 왜곡한 오답 선지 1개를 배치하십시오.
+       - **2~5번 중 1문항 (`"difficulty": "심화"`):** 교육을 주의 깊게 들어야 구분할 수 있도록 단순 핑계가 아니라 **관리 원리·구역 간 흐름 방향·센서/설비 위치·선후 절차의 개념을 역전**시킨 변별력 있는 오답 선지 1개를 배치하십시오.
+       - 2~5번의 정답 번호(`1`~`4`)가 특정 번호에 쏠리지 않도록 고르게 분산 배치하십시오.
+    4. **해설(`explanation`) 작성 규칙:**
+       - 원칙상 지켜야 할 올바른 관리 기준과 이유를 먼저 설명하고, 해당 오답 선지가 어떤 필수 의무/절대 금지 규정을 예외 허용이나 개념 역전으로 왜곡했는지 2~3문장으로 명확히 해설하십시오.
+
+    [이번 달 교육 슬라이드 원문 데이터]:
+    {joined_source}
+
+    반드시 아래 순수 JSON 배열(정확히 5개 객체)로만 출력하십시오 (축약 절대 금지):
+    [
+      {{
+        "question_no": 1,
+        "difficulty": "기본(정의 O/X)",
+        "question": "다음 내용 중 '...'에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.",
+        "definition_box": "핵심 정의 1~2문장",
+        "options": ["O", "X"],
+        "answer_num": 1,
+        "explanation": "올바른 정의 설명 및 정답 O 사유"
+      }},
+      {{
+        "question_no": 2,
+        "difficulty": "기본",
+        "question": "...에 대한 설명으로 틀린 것은?",
+        "definition_box": "",
+        "options": ["선지1", "선지2", "선지3", "선지4"],
+        "answer_num": 4,
+        "explanation": "원칙 설명 및 왜곡 포인트 해설"
+      }}
+    ]
+    """
+    cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=16384)
+    for attempt in range(3):
+        try:
+            resp = client.models.generate_content(model=PLANNING_MODEL, contents=prompt, config=cfg)
+            raw_j = re.sub(r'^```json\s*|\s*```$', '', resp.text.strip(), flags=re.MULTILINE).strip()
+            parsed = json.loads(raw_j)
+            items = normalize_quiz_items(parsed)
+            quiz_title = f"{edu_month_label} 정기 위생교육 평가 문제"
+            ans_title = "위생교육 평가 문제 정답 및 해설"
+            q_txt, a_txt, c_txt = format_quiz_text_bundle(quiz_title, ans_title, items)
+            return {
+                "quiz_title": quiz_title,
+                "answer_title": ans_title,
+                "scope_label": f"전 직원 공통 ({topic})",
+                "items": items,
+                "questions_text": q_txt,
+                "answers_text": a_txt,
+                "combined_text": c_txt
+            }, None
+        except Exception as e:
+            if attempt < 2:
+                time.sleep(2)
+                continue
+            return None, f"위생교육 평가 문제 생성 오류: {e}"
+
+def generate_single_team_ccp_quiz(team_group_info, edu_period_str):
+    """
+    [분기 HACCP — 소속 팀별 CCP 검증 전용]
+    - PART 1 일반 이론 및 타 팀 CCP 데이터는 물리적으로 완전 배제하고,
+      오직 해당 소속 팀(`team_name`)의 CCP 마스터 표 데이터만으로 5문항을 출제합니다.
+    """
+    client = get_genai_client(GEMINI_API_KEY)
+    team_name = team_group_info["team_name"]
+    sub_items = team_group_info["sub_items"]
+    rows_df = team_group_info["rows_df"]
+
+    ccp_records_dump = []
+    for idx_r, (_, r) in enumerate(rows_df.iterrows(), start=1):
+        ccp_records_dump.append(
+            f"[항목 {idx_r}] 팀·품목명: {r.get('팀_품목명', '')} | 구분: {r.get('구분', '')} | 공정명: {r.get('CCP 공정명', '')}\n"
+            f"- 위해요소: {r.get('위해요소', '')}\n"
+            f"- 한계기준(CL): {r.get('한계기준', '')}\n"
+            f"- 모니터링 방법 및 주기: {r.get('모니터링 방법 및 주기', '')}\n"
+            f"- 한계기준 이탈 시 개선조치:\n{r.get('한계기준 이탈 시 개선조치', '')}\n"
+            f"- 추가 적용 주석: {r.get('슬라이드 하단 주석', '')}"
+        )
+    team_ccp_dump_str = "\n\n".join(ccp_records_dump)
+    sub_items_str = ", ".join(sub_items)
+
+    prompt = f"""
+    당신은 연세유업 아산공장 식품안전팀의 CCP 모니터링 담당자 숙지도 검증 출제 위원입니다.
+    아래 제공된 **`{team_name}` 소속 CCP 마스터 기준표** 내용만을 100% 사용하여 `{team_name}` 모니터링 담당자용 평가 문제 정확히 **5문항**을 출제하십시오.
+
+    [중요 격리 원칙 — PART 1 이론 및 타 부서 내용 출제 절대 금지]:
+    - 일반 HACCP 개론(7원칙 12절차, 스마트 HACCP 등 PART 1 이론)이나 다른 팀의 공정은 단 한 글자도 출제하지 마십시오!
+    - 오직 아래 `[{team_name} 전용 CCP 마스터 데이터]`에 적힌 공정, 위해요소, 한계기준, 모니터링 주기, 이탈 시 개선조치, 적용 주석에서만 5문항 전부를 출제하십시오.
+    - 만약 `{team_name}` 안에 여러 품목이나 설비(예: `{sub_items_str}`, 테트라/콤비, 내수/수출, 카톤/병/호상 등)가 포함되어 있다면 질문이나 선지에 **어떤 품목·설비에 대한 기준인지 명확히 표기**하여 모호함이 없도록 하십시오.
+
+    {QUIZ_STYLE_ANCHOR_EXAMPLES}
+
+    [문항별 고정 설계 규칙]:
+    1. **1번 문항 (해당 팀 CCP 공정·위해요소 정의 O/X 고정):**
+       - `question`: "다음 내용 중 '{team_name}'의 중요관리점(CCP) 공정 및 위해요소 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오."
+       - `definition_box`: `{team_name}`이 관리하는 CCP 공정(예: 살균·멸균, 여과, 원유 저장, 금속검출, 포장지 멸균 등 해당 팀 실제 공정)과 제어 대상 위해요소(생물학적·물리적 위해요소) 및 사전 차단 목적을 데이터에 기반해 틀린 부분 없이 1~2문장으로 정확히 요약하십시오.
+       - `options`: ["O", "X"], `answer_num`: 반드시 `1` (정답은 무조건 (1) O 고정).
+    2. **2~5번 문항 (전 문항 4지선다 부정형 질문 고정):**
+       - 질문 어미를 모두 부정형으로 작성하되 아래 4종을 고르게 사용하십시오:
+         * 2번: `~에 대한 설명으로 틀린 것은?`
+         * 3번: `~에 대한 설명으로 맞지 않는 것은?`
+         * 4번: `~에 대한 설명으로 알맞지 않은 것은?`
+         * 5번: `~이탈 시 개선조치(또는 관리 수칙)로 해당하지 않는 것은?`
+       - 치사한 미세 숫자 비틀기(예: 130~135℃를 129~134℃로 바꾸기)는 절대 금지합니다. 한계기준 수치를 선지에 쓸 때는 원문 수치를 정확히 표기하십시오.
+    3. **난이도 배분 공식 (`기본 통과형 3문항 + 변별력 심화형 1문항`):**
+       - **2~5번 중 3문항 (`"difficulty": "기본"`):** 교육을 수강한 담당자라면 명확히 골라낼 수 있도록, 모니터링 주기·즉시 작업 중지·재CIP·해당 생산분 전량 폐기·재통과·팀장/부문장 보고 등 필수 절차에 현장 핑계(`생산 일정이 급할 경우`, `육안상 깨끗해 보이면`, `일시적 이탈이면` 등)를 붙여 `"생략해도 무방하다"`, `"여과망만 교체하고 기존 생산분은 정상 출고할 수 있다"`, `"보고 없이 임의 재가동할 수 있다"` 식으로 왜곡한 오답 1개를 배치하십시오.
+       - **2~5번 중 1문항 (`"difficulty": "심화"`):** 해당 팀 매뉴얼의 **세부 상황별 분기 조건이나 선후 절차**를 정확히 숙지해야 구분할 수 있는 심화 오답을 배치하십시오. (예: 실제 온도 이탈 vs 자동온도센서 이상 시 조치 및 연락 부서 구분 / 작업 개시 전 vs 작업 종료 후 여과망 파손 시 폐기 범위 구분 / Flow diversion valve 정상 복귀 vs 미복귀·유량 기준치 초과 시 설비 분해 정비·재살균 구분 / 살균·멸균 시간 미달 폐기 vs 시간 초과 시 중앙연구소장·품질안전부문장 책임하 관능·이화학검사 판정 절차 구분 / 금속 이물 검출 vs 감도 이상·고장 시 이전 모니터링 시점 이후 생산분 분리 보관·재통과 절차 구분 등 해당 팀 데이터에 있는 실제 분기 조건 활용)
+       - 2~5번의 정답 번호(`1`~`4`)를 특정 번호에 몰리지 않게 고르게 분산하십시오.
+    4. **해설(`explanation`) 작성 규칙:**
+       - 해당 팀 CCP 매뉴얼상의 정확한 기준과 절차를 먼저 명시하고, 왜 해당 선지가 잘못되었는지 2~3문장으로 명쾌하게 해설하십시오.
+
+    [{team_name} 전용 CCP 마스터 데이터 (대상 품목군: {sub_items_str})]:
+    {team_ccp_dump_str}
+
+    반드시 아래 순수 JSON 배열(정확히 5개 객체)로만 출력하십시오 (축약 절대 금지):
+    [
+      {{
+        "question_no": 1,
+        "difficulty": "기본(정의 O/X)",
+        "question": "다음 내용 중 '{team_name}'의 중요관리점(CCP) 공정 및 위해요소 관리에 대한 설명으로 틀린 부분이 있다면 X, 없다면 O를 고르시오.",
+        "definition_box": "{team_name} CCP 공정 및 위해요소 관리 정의 1~2문장",
+        "options": ["O", "X"],
+        "answer_num": 1,
+        "explanation": "해설 문장"
+      }},
+      {{
+        "question_no": 2,
+        "difficulty": "기본",
+        "question": "...",
+        "definition_box": "",
+        "options": ["선지1", "선지2", "선지3", "선지4"],
+        "answer_num": 3,
+        "explanation": "해설 문장"
+      }}
+    ]
+    """
+    cfg = types.GenerateContentConfig(temperature=0.2, max_output_tokens=16384)
+    for attempt in range(3):
+        try:
+            resp = client.models.generate_content(model=PLANNING_MODEL, contents=prompt, config=cfg)
+            raw_j = re.sub(r'^```json\s*|\s*```$', '', resp.text.strip(), flags=re.MULTILINE).strip()
+            parsed = json.loads(raw_j)
+            items = normalize_quiz_items(parsed)
+            quiz_title = f"{edu_period_str} {team_name} CCP 모니터링 평가 문제"
+            ans_title = f"{team_name} CCP 평가 문제 정답 및 해설"
+            q_txt, a_txt, c_txt = format_quiz_text_bundle(quiz_title, ans_title, items)
+            return {
+                "team_name": team_name,
+                "quiz_title": quiz_title,
+                "answer_title": ans_title,
+                "scope_label": sub_items_str,
+                "items": items,
+                "questions_text": q_txt,
+                "answers_text": a_txt,
+                "combined_text": c_txt
+            }, None
+        except Exception as e:
+            if attempt < 2:
+                time.sleep(2)
+                continue
+            return None, f"{team_name} CCP 평가 문제 생성 오류: {e}"
+
+def render_quiz_tab_ui(is_haccp_mode, cur_period_label, cur_month_only, cur_file_tag, cur_topic_ref, today_dt):
+    """[4번 탭 전용 UI] 월간 위생교육 5문항 또는 소속 팀별 CCP 전용 5문항 출제·복사·엑셀 다운로드 화면을 렌더링합니다."""
+    if not is_haccp_mode:
+        st.markdown(f"### 📝 월간 정기 위생교육 평가 문제 자동 출제 ({cur_period_label} · 10~11월 기출 수준 고정)")
+        st.caption("출제 공식: **1번 정의형 O/X(정답 O 고정)** + **2~5번 전 문항 부정형 4지선다(기본 통과형 3문항 + 변별력 심화형 1문항)** · 치사한 숫자 말장난 배제")
+
+        if not st.session_state.get("slides_data"):
+            st.info("먼저 [1번 탭]에서 이번 달 위생교육 슬라이드를 생성해 주시면, 해당 교육 내용에 100% 기반하여 5문항이 자동 출제됩니다.")
+        else:
+            if st.button("🚀 이번 달 위생교육 평가 문제(5문항) 자동 출제 / 재출제", type="primary", use_container_width=True):
+                with st.spinner(f"확정된 {cur_period_label} 슬라이드 본문을 기반으로 10·11월 기출 수준의 5문항을 설계하고 있습니다..."):
+                    q_bundle, q_err = generate_monthly_hygiene_quiz(
+                        st.session_state["slides_data"],
+                        cur_month_only,
+                        cur_topic_ref
+                    )
+                if q_err:
+                    st.error(q_err)
+                else:
+                    st.session_state["hygiene_quiz_bundle"] = q_bundle
+                    st.success("✅ 월간 위생교육 평가 문제 5문항 및 정답·해설 출제가 완료되었습니다!")
+
+            hyg_bundle = st.session_state.get("hygiene_quiz_bundle")
+            if hyg_bundle:
+                dl_c1, dl_c2 = st.columns(2)
+                with dl_c1:
+                    xl_quiz_bytes = export_quiz_bundles_to_excel_bytes(
+                        {f"{cur_month_only}_위생교육": hyg_bundle},
+                        f"연세유업 {cur_period_label} 위생교육 평가"
+                    )
+                    q_ext = "xlsx" if OPENPYXL_AVAILABLE else "csv"
+                    st.download_button(
+                        label=f"📥 평가 문제 + 정답·해설 엑셀(.{q_ext}) 다운로드",
+                        data=xl_quiz_bytes,
+                        file_name=f"연세유업_{cur_file_tag}_평가문제.{q_ext}",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+                        use_container_width=True
+                    )
+                with dl_c2:
+                    st.download_button(
+                        label="📥 문제지 + 정답·해설 통합 텍스트(.txt) 다운로드",
+                        data=hyg_bundle["combined_text"].encode("utf-8-sig"),
+                        file_name=f"연세유업_{cur_file_tag}_평가문제.txt",
+                        mime="text/plain",
+                        use_container_width=True
+                    )
+
+                col_q_left, col_q_right = st.columns(2)
+                with col_q_left:
+                    st.markdown("#### 📋 수강생 배포용 문제지 (우측 상단 복사 아이콘 클릭)")
+                    st.code(hyg_bundle["questions_text"], language="text")
+                with col_q_right:
+                    st.markdown("#### ✅ 관리자용 정답 및 상세 해설")
+                    st.code(hyg_bundle["answers_text"], language="text")
+    else:
+        team_groups = group_active_ccp_by_base_team(st.session_state.get("ccp_master_df"))
+        h_q_year = st.session_state.get("hac_year", int(today_dt.year))
+        h_q_quarter = st.session_state.get("hac_q", f"{(int(today_dt.month)-1)//3 + 1}분기")
+        h_q_month = st.session_state.get("hac_month", int(today_dt.month))
+        h_q_period = f"{h_q_year}년 {h_q_quarter}({h_q_month}월)"
+
+        st.markdown(f"### 🛡️ 소속 팀별 CCP 모니터링 담당자 전용 평가 문제 자동 출제 ({h_q_period})")
+        st.info(
+            f"• **출제 범위 100% 격리:** PART 1 일반 이론 및 타 부서 공정은 일절 출제하지 않고, **오직 각 소속 팀이 담당하는 CCP 공정·한계기준·모니터링·이탈 시 개선조치**에서만 5문항씩 출제합니다.\n"
+            f"• **소속 팀 자동 묶음 (총 {len(team_groups)}개 팀):** "
+            + (" / ".join([f"**{g['team_name']}**({len(g['rows_df'])}개 CCP)" for g in team_groups]) if team_groups else "활성 팀 없음")
+        )
+
+        if not team_groups:
+            st.warning("[1번 탭] Step 2의 CCP 마스터 표에 사용여부 'Y'인 팀 데이터가 없습니다.")
+        else:
+            btn_col1, btn_col2 = st.columns([1.6, 1.0])
+            with btn_col1:
+                if st.button(f"🚀 전체 소속 팀({len(team_groups)}개 팀) CCP 전용 평가 문제 일괄 자동 출제", type="primary", use_container_width=True):
+                    if not GEMINI_API_KEY:
+                        st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
+                    else:
+                        prog_q = st.progress(0, text=f"총 {len(team_groups)}개 소속 팀의 CCP 전용 평가 문제를 병렬 출제하고 있습니다...")
+                        new_bundles = dict(st.session_state.get("ccp_team_quiz_bundles") or {})
+                        errs_q = []
+                        done_q = 0
+                        with ThreadPoolExecutor(max_workers=3) as q_exec:
+                            fut_map = {
+                                q_exec.submit(generate_single_team_ccp_quiz, tg, h_q_period): tg["team_name"]
+                                for tg in team_groups
+                            }
+                            for fut in as_completed(fut_map):
+                                t_nm = fut_map[fut]
+                                b_res, b_err = fut.result()
+                                done_q += 1
+                                if b_err:
+                                    errs_q.append(b_err)
+                                elif b_res:
+                                    new_bundles[t_nm] = b_res
+                                prog_q.progress(done_q / len(team_groups), text=f"({done_q}/{len(team_groups)}) {t_nm} CCP 평가 문제 출제 완료...")
+                        prog_q.empty()
+                        st.session_state["ccp_team_quiz_bundles"] = new_bundles
+                        if errs_q:
+                            st.warning("일부 팀 출제 중 오류 발생: " + " | ".join(errs_q))
+                        else:
+                            st.success(f"🎉 총 {len(team_groups)}개 소속 팀별 CCP 평가 문제(총 {len(team_groups)*5}문항) 출제가 모두 완료되었습니다!")
+
+            ccp_bundles_now = st.session_state.get("ccp_team_quiz_bundles") or {}
+            ordered_ready_bundles = {
+                tg["team_name"]: ccp_bundles_now[tg["team_name"]]
+                for tg in team_groups
+                if tg["team_name"] in ccp_bundles_now
+            }
+
+            with btn_col2:
+                if ordered_ready_bundles:
+                    xl_all_teams = export_quiz_bundles_to_excel_bytes(
+                        ordered_ready_bundles,
+                        f"연세유업 {h_q_period} 팀별 CCP 검증 평가"
+                    )
+                    q_ext = "xlsx" if OPENPYXL_AVAILABLE else "csv"
+                    st.download_button(
+                        label=f"📥 전 팀 CCP 평가 통합 엑셀(.{q_ext} · 팀별 시트 분리) 다운로드",
+                        data=xl_all_teams,
+                        file_name=f"연세유업_{h_q_year}년_{h_q_quarter}_팀별_CCP평가문제_통합.{q_ext}",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+                        use_container_width=True
+                    )
+
+            if ordered_ready_bundles:
+                all_txt_joined = ("\n\n" + ("=" * 65) + "\n\n").join(
+                    [b["combined_text"] for b in ordered_ready_bundles.values()]
+                )
+                st.download_button(
+                    label="📥 전 팀 CCP 문제지 + 정답·해설 통합 텍스트(.txt) 다운로드",
+                    data=all_txt_joined.encode("utf-8-sig"),
+                    file_name=f"연세유업_{h_q_year}년_{h_q_quarter}_팀별_CCP평가문제_통합.txt",
+                    mime="text/plain",
+                    use_container_width=True
+                )
+
+            st.markdown("---")
+            team_subtabs = st.tabs([f"🏭 {tg['team_name']}" for tg in team_groups])
+            for idx_t, tg in enumerate(team_groups):
+                t_name = tg["team_name"]
+                with team_subtabs[idx_t]:
+                    top_c1, top_c2 = st.columns([2.2, 1.0])
+                    with top_c1:
+                        st.markdown(f"**대상 품목·공정 범위:** `{', '.join(tg['sub_items'])}` (총 {len(tg['rows_df'])}개 CCP 항목)")
+                    with top_c2:
+                        if st.button(f"🔄 {t_name} 문제만 개별 출제 / 재출제", key=f"regen_team_q_{idx_t}", use_container_width=True):
+                            if not GEMINI_API_KEY:
+                                st.error("API 키를 확인해주세요.")
+                            else:
+                                with st.spinner(f"{t_name} 전용 CCP 평가 문제 5문항을 새로 출제하고 있습니다..."):
+                                    one_res, one_err = generate_single_team_ccp_quiz(tg, h_q_period)
+                                if one_err:
+                                    st.error(one_err)
+                                elif one_res:
+                                    st.session_state["ccp_team_quiz_bundles"][t_name] = one_res
+                                    st.rerun()
+
+                    t_bundle = (st.session_state.get("ccp_team_quiz_bundles") or {}).get(t_name)
+                    if not t_bundle:
+                        st.caption(f"아직 `{t_name}` 평가 문제가 생성되지 않았습니다. 상단의 일괄 출제 또는 우측 개별 출제 버튼을 눌러주세요.")
+                    else:
+                        qc_l, qc_r = st.columns(2)
+                        with qc_l:
+                            st.markdown(f"#### 📋 [{t_name}] 담당자 배포용 문제지")
+                            st.code(t_bundle["questions_text"], language="text")
+                        with qc_r:
+                            st.markdown(f"#### ✅ [{t_name}] 정답 및 상세 해설")
+                            st.code(t_bundle["answers_text"], language="text")
+# ==========================================
+# [12] 메인 애플리케이션 UI (좌측 사이드바: 월간 위생교육 ↔ 분기 HACCP 교육 모드 전환 + 4번 평가 문제 탭)
 # ==========================================
 def main():
     st.markdown(custom_theme_css, unsafe_allow_html=True)
@@ -3518,10 +4097,13 @@ def main():
         "slides_data", "pre_calc_log", "final_video_bytes", "final_pptx_bytes",
         "custom_font_paths", "leader_photos", "intro_full_slide_bytes",
         "intro_extracted_raw_text", "last_intro_file_sig",
-        "ccp_master_df", "last_ccp_excel_sig", "active_edu_meta"
+        "ccp_master_df", "last_ccp_excel_sig", "active_edu_meta",
+        "hygiene_quiz_bundle", "ccp_team_quiz_bundles"
     ]:
         if key not in st.session_state:
             if key == "custom_font_paths":
+                st.session_state[key] = {}
+            elif key == "ccp_team_quiz_bundles":
                 st.session_state[key] = {}
             elif key == "leader_photos":
                 st.session_state[key] = load_default_leader_photos_from_repo()
@@ -3532,6 +4114,7 @@ def main():
                 st.session_state[key] = {
                     "year": int(today_init.year),
                     "month": int(today_init.month),
+                    "month_str": f"{today_init.month}월",
                     "period_str": f"{today_init.year}년 {today_init.month}월",
                     "ym_footer": f"{today_init.year}년 {today_init.month:02d}월",
                     "file_tag": f"{today_init.year}년_{today_init.month}월_위생교육",
@@ -3550,70 +4133,66 @@ def main():
                 "🛡️ 분기별 HACCP·CCP 정기교육"
             ],
             index=0,
-            help="월간 위생교육(당부말씀·본론·이벤트)과 분기별 HACCP 교육(PART 1 가변 이론 + PART 2 팀별 CCP 마스터 엑셀 연동)을 전환합니다."
+            help="월간 위생교육(당부말씀·본론·이벤트·월간 평가문제)과 분기별 HACCP 교육(PART 1 이론 + PART 2 팀별 CCP 엑셀 연동 + 소속 팀별 CCP 전용 평가문제)을 전환합니다."
         )
         is_haccp_mode = ("HACCP" in course_mode)
 
         st.markdown("---")
         st.header("🧠 유료 AI 엔진 직결 상태")
         key_type_label = "Gemini Paid API (학습 차단 적용)"
-        st.info(f"• **연결 방식:** `{key_type_label}`\n• **기획·심층대본:** `{PLANNING_MODEL}`\n• **3D 맞춤 도면:** `{VISUAL_OMNI_MODEL}`")
+        st.info(f"• **연결 방식:** `{key_type_label}`\n• **기획·대본·출제:** `{PLANNING_MODEL}`\n• **3D 맞춤 도면:** `{VISUAL_OMNI_MODEL}`")
 
         st.markdown("---")
-        st.header("🎙️ 남성 진행 성우 & 대화 모드 설정")
+        st.header("🎙️ 중저음 남성 성우 & 대화 모드 설정")
         tts_engine = st.radio(
-            "음성 합성 엔진 선택",
+            "음성 합성 엔진 선택 (하이톤·여성 보이스 완전 제외)",
             [
-                "Gemini Native TTS (NotebookLM 동일 계열 · 남성 메인 진행)",
-                "Edge Neural TTS (보조 남성 신경망 성우)",
-                "OpenAI TTS (ChatGPT 남성 성우)"
+                "Gemini Native TTS (NotebookLM 동일 계열 · 중저음 남성)",
+                "Edge Neural TTS (보조 중저음 남성 신경망 성우)",
+                "OpenAI TTS (ChatGPT 중저음 남성 성우)"
             ],
             index=0
         )
 
-        gemini_voice = "Puck"
-        gemini_partner_voice = "Kore"
+        gemini_voice = "Charon"
+        gemini_partner_voice = "Orus"
         gemini_dialogue = True
         openai_model = "gpt-4o-mini-tts"
-        openai_voice = "echo"
-        edge_voice = "ko-KR-InJoonNeural"
+        openai_voice = "onyx"
+        edge_voice = "ko-KR-HyunsuMultilingualNeural"
         edge_pitch = "+0Hz"
         openai_key_input = DEFAULT_OPENAI_KEY
 
         if "Gemini" in tts_engine:
             gemini_voice_map = {
-                "🎙️ NotebookLM 2인 대담 (곽정혁 남성 진행 Puck + 여성 파트너 Kore - 추천)": ("Puck", "Kore", True, "ko-KR-InJoonNeural"),
-                "🎙️ NotebookLM 2인 중저음 대담 (곽정혁 중저음 남성 Charon + 여성 파트너 Aoede)": ("Charon", "Aoede", True, "ko-KR-HyunsuMultilingualNeural"),
-                "🎙️ NotebookLM 2인 남성 듀오 대담 (남성 진행 Puck + 남성 파트너 Charon)": ("Puck", "Charon", True, "ko-KR-InJoonNeural"),
-                "Puck 단독 (생동감 넘치고 활기찬 남성 강사 - 단독 추천)": ("Puck", "Kore", False, "ko-KR-InJoonNeural"),
-                "Charon 단독 (신뢰감 있고 차분한 중저음 남성 강사)": ("Charon", "Kore", False, "ko-KR-HyunsuMultilingualNeural"),
-                "Fenrir 단독 (힘 있고 명확한 현장 브리핑 남성 강사)": ("Fenrir", "Kore", False, "ko-KR-InJoonNeural"),
-                "Orus 단독 (단정하고 안정감 있는 남성 아나운서톤)": ("Orus", "Kore", False, "ko-KR-InJoonNeural")
+                "🎙️ NotebookLM 2인 남성 대담 (중저음 진행 Charon + 단정한 남성 파트너 Orus - 추천)": ("Charon", "Orus", True, "ko-KR-HyunsuMultilingualNeural"),
+                "🎙️ NotebookLM 2인 현장 대담 (중저음 진행 Charon + 힘 있는 남성 파트너 Fenrir)": ("Charon", "Fenrir", True, "ko-KR-HyunsuMultilingualNeural"),
+                "Charon 단독 (신뢰감 있고 차분한 중저음 남성 강사 - 단독 추천)": ("Charon", "Orus", False, "ko-KR-HyunsuMultilingualNeural"),
+                "Orus 단독 (단정하고 안정감 있는 남성 아나운서톤)": ("Orus", "Charon", False, "ko-KR-InJoonNeural"),
+                "Fenrir 단독 (힘 있고 명확한 현장 브리핑 남성 강사)": ("Fenrir", "Charon", False, "ko-KR-InJoonNeural")
             }
-            chosen_g_label = st.selectbox("NotebookLM / Gemini 남성 중심 보이스 선택", list(gemini_voice_map.keys()), index=0)
+            chosen_g_label = st.selectbox("중저음·안정감 남성 보이스 선택", list(gemini_voice_map.keys()), index=0)
             gemini_voice, gemini_partner_voice, gemini_dialogue, edge_voice = gemini_voice_map[chosen_g_label]
         elif "OpenAI" in tts_engine:
             openai_key_input = st.text_input("OpenAI API Key", value=DEFAULT_OPENAI_KEY, type="password").strip().strip('"').strip("'")
             gemini_dialogue = False
             openai_model = st.selectbox("OpenAI 음성 모델", ["gpt-4o-mini-tts", "tts-1-hd"], index=0)
             openai_voice_map = {
-                "echo (친근하고 부드러운 남성 강사 - 기본)": ("echo", "ko-KR-InJoonNeural", "+0Hz"),
-                "onyx (무게감 있는 중저음 남성 강사)": ("onyx", "ko-KR-HyunsuMultilingualNeural", "-3Hz"),
-                "ash (생동감 넘치는 경쾌한 남성 강사)": ("ash", "ko-KR-InJoonNeural", "+5Hz"),
-                "verse (차분하고 또렷한 남성 내레이션)": ("verse", "ko-KR-InJoonNeural", "+0Hz")
+                "onyx (무게감 있는 중저음 남성 강사 - 기본 추천)": ("onyx", "ko-KR-HyunsuMultilingualNeural", "-3Hz"),
+                "echo (차분하고 안정감 있는 남성 강사)": ("echo", "ko-KR-InJoonNeural", "+0Hz"),
+                "verse (단정하고 또렷한 남성 내레이션)": ("verse", "ko-KR-InJoonNeural", "+0Hz")
             }
-            chosen_v_label = st.selectbox("ChatGPT 남성 보이스 선택", list(openai_voice_map.keys()), index=0)
+            chosen_v_label = st.selectbox("ChatGPT 중저음 남성 보이스 선택", list(openai_voice_map.keys()), index=0)
             openai_voice, edge_voice, edge_pitch = openai_voice_map[chosen_v_label]
         else:
             gemini_dialogue = False
             edge_voice_map = {
-                "인준 (자연스럽고 또렷한 남성 아나운서 - 기본)": ("ko-KR-InJoonNeural", "+0Hz"),
-                "현수 (중후하고 차분한 남성 강사)": ("ko-KR-HyunsuMultilingualNeural", "+0Hz"),
-                "인준 브라이트 (활기차고 경쾌한 남성 진행자)": ("ko-KR-InJoonNeural", "+5Hz"),
-                "현수 딥톤 (신뢰감 있는 중저음 남성 브리핑)": ("ko-KR-HyunsuMultilingualNeural", "-4Hz"),
-                "인준 차분톤 (안정감 있는 남성 현장 강사)": ("ko-KR-InJoonNeural", "-4Hz")
+                "현수 (중후하고 차분한 남성 강사 - 기본 추천)": ("ko-KR-HyunsuMultilingualNeural", "+0Hz"),
+                "현수 딥톤 (무게감 있는 중저음 남성 브리핑)": ("ko-KR-HyunsuMultilingualNeural", "-4Hz"),
+                "인준 (단정하고 또렷한 남성 아나운서)": ("ko-KR-InJoonNeural", "+0Hz"),
+                "인준 차분톤 (안정감 있는 중저음 현장 강사)": ("ko-KR-InJoonNeural", "-4Hz")
             }
-            chosen_e_label = st.selectbox("남성 신경망 성우 선택", list(edge_voice_map.keys()), index=0)
+            chosen_e_label = st.selectbox("중저음 남성 신경망 성우 선택", list(edge_voice_map.keys()), index=0)
             edge_voice, edge_pitch = edge_voice_map[chosen_e_label]
 
         voice_speed = st.slider("말하기 속도 배율 (자연스러운 정속 1.00 권장)", min_value=0.92, max_value=1.16, value=1.00, step=0.02)
@@ -3632,15 +4211,15 @@ def main():
             "speed": voice_speed
         }
 
-        if st.button("🔊 선택한 남성 진행 / 2인 대화 오프닝 미리듣기", use_container_width=True):
+        if st.button("🔊 선택한 중저음 남성 / 2인 남성 대담 미리듣기", use_container_width=True):
             with tempfile.NamedTemporaryFile(delete=False, suffix=".mp3") as tmp_aud:
                 sample_path = tmp_aud.name
             edu_sample_word = "분기별 정기 HACCP 및 CCP 모니터링 교육" if is_haccp_mode else "월간 정기 위생교육"
             sample_txt = (
                 f"진행자: {MANDATORY_OPENING_LINE} 오늘 {edu_sample_word}도 현장에서 꼭 필요한 핵심만 귀에 쏙쏙 들어오게 함께 살펴보겠습니다.\n"
-                "파트너: 네, 안녕하세요! 작업 현장에서 바로 실천할 수 있는 핵심 기준들을 알기 쉽게 짚어드리겠습니다!"
+                "파트너: 네, 반갑습니다! 작업 현장에서 바로 실천할 수 있는 핵심 기준들을 알기 쉽게 짚어드리겠습니다."
                 if gemini_dialogue else
-                f"{MANDATORY_OPENING_LINE} 연세유업 아산공장 임직원 여러분, 이번 {edu_sample_word}을 활기차게 시작해 보겠습니다."
+                f"{MANDATORY_OPENING_LINE} 연세유업 아산공장 임직원 여러분, 이번 {edu_sample_word}을 차분하고 명확하게 시작해 보겠습니다."
             )
             with st.spinner("실제 성우 오디오 샘플을 합성하고 있습니다..."):
                 _, tts_meta = create_natural_tts_audio(sample_txt, sample_path, tts_config, return_meta=True)
@@ -3692,32 +4271,38 @@ def main():
 
     # --- 상단 헤더 배너 ---
     if is_haccp_mode:
-        st.markdown("<h1>🛡️ 연세유업 AI 분기 HACCP·CCP 교육 스튜디오 <span style='font-size:0.45em; color:#0369a1;'>(PART 1 가변 이론 · PART 2 마스터 엑셀 직결)</span></h1>", unsafe_allow_html=True)
-        st.markdown("**PART 1 분기별 맞춤 HACCP 이론(선택형 최신 웹 검색 격리 지원)**과 **PART 2 팀·품목별 CCP 모니터링 6열 마스터 표(엑셀 100% 무결점 연동)**를 결합해 10~15분 교육 영상을 완성합니다.")
+        st.markdown("<h1>🛡️ 연세유업 AI 분기 HACCP·CCP 교육 스튜디오 <span style='font-size:0.45em; color:#0369a1;'>(PART 1 이론 · PART 2 엑셀 직결 · 소속 팀별 CCP 평가 출제)</span></h1>", unsafe_allow_html=True)
+        st.markdown("**PART 1 분기별 맞춤 HACCP 이론**, **PART 2 팀·품목별 CCP 모니터링 6열 마스터 표**, 그리고 **소속 팀별 CCP 전용 평가 문제(5문항)**까지 원스톱으로 완성합니다.")
     else:
-        st.markdown("<h1>🧼 연세유업 AI 월간 위생교육 스튜디오 <span style='font-size:0.45em; color:#64748b;'>(연도·월 일치 · 남성 진행 고정 · 통일형 스마트 폰트)</span></h1>", unsafe_allow_html=True)
-        st.markdown(f"유료 Gemini API 단일 연결로 **`{MANDATORY_OPENING_LINE}` 남성 오프닝 고정**, **테두리·받침 잘림 없는 통일형 스마트 폰트 슬라이드**, **10~15분 법정 교육 시간 맞춤 대본**을 원클릭으로 제작합니다.")
+        st.markdown("<h1>🧼 연세유업 AI 월간 위생교육 스튜디오 <span style='font-size:0.45em; color:#64748b;'>(중저음 남성 고정 · 통일형 스마트 폰트 · 5문항 자동 출제)</span></h1>", unsafe_allow_html=True)
+        st.markdown(f"유료 Gemini API 단일 연결로 **`{MANDATORY_OPENING_LINE}` 중저음 남성 오프닝 고정**, **잘림 0% 슬라이드**, **10~15분 대본**, **10·11월 기출 수준 5문항 평가 문제**를 원클릭 제작합니다.")
     st.markdown("<hr>", unsafe_allow_html=True)
 
     tab1_title = (
-        "1. 분기 HACCP 설정 (PART 1 이론 & PART 2 팀별 CCP 엑셀 관리)"
+        "1. 분기 HACCP 설정 (PART 1 이론 & PART 2 팀별 CCP 엑셀)"
         if is_haccp_mode else
         "1. 교육 연도·월·목표 시간(10~15분) & 당부말씀 설정"
     )
-    tab1, tab2, tab3 = st.tabs([
+    tab4_title = (
+        "4. 소속 팀별 CCP 전용 평가 문제(5문항) 자동 출제"
+        if is_haccp_mode else
+        "4. 월간 위생교육 평가 문제(5문항) 자동 출제"
+    )
+    tab1, tab2, tab3, tab4 = st.tabs([
         tab1_title,
-        "2. 고해상도 슬라이드 미리보기 & 대화 대본·표·도면 편집",
-        "3. 고해상도 이미지 PPTX & NotebookLM 성우 MP4 렌더링"
+        "2. 고해상도 슬라이드 미리보기 & 대본·표·도면 편집",
+        "3. 고해상도 이미지 PPTX & 중저음 성우 MP4 렌더링",
+        tab4_title
     ])
+
+    today_dt = datetime.date.today()
 
     # ==========================================
     # 탭 1: 좌측 사이드바 모드에 따라 전용 단계로 자동 전환
     # ==========================================
     with tab1:
-        today_dt = datetime.date.today()
-
         # ---------------------------------------------------------
-        # [모드 A] 🧼 월간 정기 위생교육 (기존 완성 워크플로우 100% 보존)
+        # [모드 A] 🧼 월간 정기 위생교육
         # ---------------------------------------------------------
         if not is_haccp_mode:
             col_m0, col_m1, col_m2, col_m3 = st.columns([0.9, 0.8, 2.0, 1.3])
@@ -3892,7 +4477,7 @@ def main():
 
             st.markdown("<br>", unsafe_allow_html=True)
 
-            mode_btn_label = "NotebookLM 2인 대화형(남성진행)" if gemini_dialogue else "남성 전문강사 구어체"
+            mode_btn_label = "NotebookLM 2인 남성 대담" if gemini_dialogue else "중저음 남성 강사 구어체"
             if st.button(f"🚀 {edu_ym_full_str} 위생교육 · 목표 {target_video_mins}분 [{mode_btn_label}] 대본 & Auto-Fit 슬라이드 생성 시작", type="primary", use_container_width=True):
                 if not GEMINI_API_KEY:
                     st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
@@ -3998,15 +4583,17 @@ def main():
                         st.session_state["pre_calc_log"] = pre_log
                         st.session_state["final_video_bytes"] = None
                         st.session_state["final_pptx_bytes"] = None
+                        st.session_state["hygiene_quiz_bundle"] = None
                         st.session_state["active_edu_meta"] = {
                             "year": edu_year_num,
                             "month": edu_month_num,
+                            "month_str": edu_month_str,
                             "period_str": edu_ym_full_str,
                             "ym_footer": f"{edu_year_num}년 {edu_month_num:02d}월",
                             "file_tag": f"{edu_year_num}년_{edu_month_str}_위생교육",
                             "topic": topic
                         }
-                        st.success(f"총 {len(slides)}장 생성 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭]에서 확인하세요.")
+                        st.success(f"총 {len(slides)}장 생성 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭] 미리보기 및 [4번 탭] 평가 문제 출제를 확인하세요.")
                 else:
                     if not existing_pdf_file:
                         st.warning("PDF 파일을 먼저 업로드해주세요.")
@@ -4104,18 +4691,20 @@ def main():
                             st.session_state["slides_data"] = built_slides
                             st.session_state["final_video_bytes"] = None
                             st.session_state["final_pptx_bytes"] = None
+                            st.session_state["hygiene_quiz_bundle"] = None
                             st.session_state["active_edu_meta"] = {
                                 "year": edu_year_num,
                                 "month": edu_month_num,
+                                "month_str": edu_month_str,
                                 "period_str": edu_ym_full_str,
                                 "ym_footer": f"{edu_year_num}년 {edu_month_num:02d}월",
                                 "file_tag": f"{edu_year_num}년_{edu_month_str}_위생교육",
                                 "topic": topic
                             }
-                            st.success(f"총 {len(built_slides)}장 준비 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭]으로 이동하세요.")
+                            st.success(f"총 {len(built_slides)}장 준비 완료! ({edu_ym_full_str} 기준 · 순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭] 및 [4번 탭]으로 이동하세요.")
 
         # ---------------------------------------------------------
-        # [모드 B] 🛡️ 분기별 HACCP·CCP 정기교육 (PART 1 가변 이론 + PART 2 마스터 엑셀 직결)
+        # [모드 B] 🛡️ 분기별 HACCP·CCP 정기교육
         # ---------------------------------------------------------
         else:
             default_q_idx = (int(today_dt.month) - 1) // 3
@@ -4140,7 +4729,7 @@ def main():
                     value=13,
                     step=1,
                     key="hac_mins",
-                    help="PART 1 이론과 PART 2 팀별 CCP 기준 설명을 합쳐 목표 시간(10~15분)을 정상 말속도로 채웁니다."
+                    help="PART 1 이론과 PART 2 팀별 CCP 기준 Q&A 대화를 합쳐 목표 시간(10~15분)을 정상 말속도로 채웁니다."
                 )
 
             h_period_label = f"{h_year}년 {h_quarter}({h_month}월)"
@@ -4178,7 +4767,7 @@ def main():
                         "🌐 오늘 날짜 기준 실시간 웹 검색(식약처·인증원 최신 자료) 반영 (※ PART 1 이론 생성에만 100% 격리 작동)",
                         value=True,
                         key="hac_p1_web",
-                        help="체크 시 PART 1 이론 슬라이드를 만들 때만 구글 검색을 참조합니다. PART 2 팀별 CCP 표에는 절대 개입하지 않습니다."
+                        help="체크 시 PART 1 이론 슬라이드를 만들 때만 구글 검색을 참조합니다. PART 2 팀별 CCP 표 및 평가 문제에는 절대 개입하지 않습니다."
                     )
                 with c_p1b:
                     p1_sources = st.file_uploader(
@@ -4202,8 +4791,8 @@ def main():
 
             st.markdown("---")
 
-            st.markdown("### 📊 Step 2. [PART 02] 팀·품목별 CCP 모니터링 마스터 표 관리 (엑셀 업로드·다운로드 & 즉시 편집)")
-            st.caption("동일한 **[슬라이드_순서]**와 **[팀_품목명]**을 가진 행들은 한 장의 슬라이드 표에 위아래 행으로 자동 병합되며, 새로운 순서 번호와 팀명을 추가하면 새 슬라이드가 자동 생성됩니다.")
+            st.markdown("### 📊 Step 2. [PART 02] 팀·품목별 CCP 모니터링 마스터 표 관리 (엑셀 연동 & 소속 팀별 평가 문제 직결)")
+            st.caption("동일한 **[슬라이드_순서]**와 **[팀_품목명]**은 한 슬라이드 표에 병합되며, **[4번 탭]**에서는 괄호 앞 **소속 팀 단위**(예: `유제품가공팀`, `상온제품가공1팀` 등)로 묶여 각 팀 전용 CCP 평가 문제 5문항이 출제됩니다.")
 
             col_ex1, col_ex2, col_ex3 = st.columns([1.4, 1.0, 0.8])
             with col_ex1:
@@ -4220,6 +4809,7 @@ def main():
                             if not loaded_df.empty:
                                 st.session_state["ccp_master_df"] = loaded_df
                                 st.session_state["last_ccp_excel_sig"] = ex_sig
+                                st.session_state["ccp_team_quiz_bundles"] = {}
                                 st.success(f"✅ `{uploaded_ccp_excel.name}` 로드 완료! (총 {len(loaded_df)}개 CCP 행 반영됨)")
                             else:
                                 st.warning("업로드된 파일에서 유효한 CCP 데이터 행을 찾지 못했습니다.")
@@ -4241,9 +4831,10 @@ def main():
 
             with col_ex3:
                 st.markdown("<div style='height:14px;'></div>", unsafe_allow_html=True)
-                if st.button("🔄 기본 9개 팀 초기값 복원", use_container_width=True):
+                if st.button("🔄 기본 9개 팀·품목 복원", use_container_width=True):
                     st.session_state["ccp_master_df"] = get_default_ccp_master_df()
                     st.session_state["last_ccp_excel_sig"] = None
+                    st.session_state["ccp_team_quiz_bundles"] = {}
                     st.rerun()
 
             with st.expander("➕ 새 팀(신규 슬라이드) 또는 기존 팀 내 신규 CCP 행 빠르게 추가하기"):
@@ -4295,7 +4886,7 @@ def main():
                             "슬라이드 하단 주석": str(qa_note).strip()
                         }], columns=CCP_MASTER_COLUMNS)
                         st.session_state["ccp_master_df"] = pd.concat([st.session_state["ccp_master_df"], new_row_df], ignore_index=True)
-                        st.success(f"`{qa_team}` ({qa_code}) 항목이 마스터 표에 추가되었습니다! 우측 상단 다운로드 버튼으로 엑셀 백업본도 저장해 두실 수 있습니다.")
+                        st.success(f"`{qa_team}` ({qa_code}) 항목이 마스터 표에 추가되었습니다!")
                         st.rerun()
 
             edited_ccp_df = st.data_editor(
@@ -4321,7 +4912,12 @@ def main():
 
             active_rows_df = edited_ccp_df[edited_ccp_df["사용여부"].astype(str).str.upper() != "N"]
             active_teams_list = list(dict.fromkeys([str(x).strip() for x in active_rows_df["팀_품목명"].tolist() if str(x).strip()]))
-            st.info(f"📌 **현재 PART 2 반영 예정 현황:** 총 **{len(active_teams_list)}개 팀·품목 슬라이드** ({len(active_rows_df)}개 활성 CCP 항목) ➡️ `{', '.join(active_teams_list)}`")
+            grouped_base_teams_preview = group_active_ccp_by_base_team(edited_ccp_df)
+            base_team_names_preview = [g["team_name"] for g in grouped_base_teams_preview]
+            st.info(
+                f"📌 **PART 2 슬라이드:** 총 **{len(active_teams_list)}장** ({len(active_rows_df)}개 CCP)  |  "
+                f"📝 **소속 팀별 평가 문제 묶음([4번 탭]):** 총 **{len(base_team_names_preview)}개 소속 팀** (`{', '.join(base_team_names_preview)}`)"
+            )
 
             st.markdown("---")
             with st.expander("⚙️ Step 3. 선택 옵션 (클로징 무결점 행동 수칙 / 이벤트 안내 추가 여부 — 기본값: 당부말씀·이벤트 제외)"):
@@ -4339,7 +4935,7 @@ def main():
                         h_ev_prize = st.text_input("경품 강조 금액", value="10,000원", key="hev_p")
 
             st.markdown("<br>", unsafe_allow_html=True)
-            mode_btn_label = "NotebookLM 2인 대화형(남성진행)" if gemini_dialogue else "남성 전문강사 구어체"
+            mode_btn_label = "NotebookLM 2인 남성 대담" if gemini_dialogue else "중저음 남성 강사 구어체"
             if st.button(f"🚀 {h_period_label} HACCP·CCP 교육 · 목표 {h_target_mins}분 [{mode_btn_label}] 전체 슬라이드 일괄 생성", type="primary", use_container_width=True):
                 if not GEMINI_API_KEY:
                     st.error("Streamlit Secrets에 GOOGLE_API_KEY 또는 GEMINI_API_KEY를 설정해주세요.")
@@ -4447,7 +5043,7 @@ def main():
                                 )
                             )
 
-                        with st.spinner(f"2/3단계: 총 {len(all_haccp_slides)}장 슬라이드에 대해 목표 {h_target_mins}분 맞춤 무결점 대본 확장 및 3D 도면 생성 중..."):
+                        with st.spinner(f"2/3단계: 총 {len(all_haccp_slides)}장 슬라이드에 대해 목표 {h_target_mins}분 맞춤 Q&A 구어체 대본 작성 및 3D 도면 생성 중..."):
                             ccp_text_dump = edited_ccp_df[edited_ccp_df["사용여부"].astype(str).str.upper() != "N"].to_string(index=False)
                             all_haccp_slides = expand_scripts_for_target_duration(
                                 all_haccp_slides,
@@ -4497,15 +5093,17 @@ def main():
                         st.session_state["active_edu_meta"] = {
                             "year": h_year,
                             "month": h_month,
+                            "month_str": f"{h_month}월",
                             "period_str": h_period_label,
                             "ym_footer": h_footer_ym,
                             "file_tag": f"{h_year}년_{h_quarter}_{h_month}월_HACCP교육",
                             "topic": part1_topic
                         }
-                        st.success(f"🎉 총 {len(all_haccp_slides)}장(PART 1 이론 + PART 2 {len(active_teams_list)}개 팀 CCP 매뉴얼) 생성 완료! (순수 대사 {pure_chars:,}자 · 예상 재생 시간 약 {est_min_done:.1f}분) [2번 탭]에서 확인하세요.")
+                        st.success(f"🎉 총 {len(all_haccp_slides)}장 생성 완료! (순수 대사 {pure_chars:,}자 · 예상 시간 약 {est_min_done:.1f}분) [2번 탭] 미리보기 및 [4번 탭] 소속 팀별 CCP 평가 문제를 확인하세요.")
 
     meta_now = st.session_state.get("active_edu_meta") or {}
     cur_period_label = meta_now.get("period_str", f"{today_dt.year}년 {today_dt.month}월")
+    cur_month_only = meta_now.get("month_str", f"{today_dt.month}월")
     cur_ym_footer = meta_now.get("ym_footer", f"{today_dt.year}년 {today_dt.month:02d}월")
     cur_file_tag = meta_now.get("file_tag", f"{today_dt.year}년_{today_dt.month}월_교육")
     cur_topic_ref = meta_now.get("topic", "식품안전 위생 및 HACCP 관리")
@@ -4526,7 +5124,7 @@ def main():
             st.info(
                 f"⏱️ **현재 대본 분량 진단 ({cur_period_label} 기준):** 총 **{total_s}장** | 순수 대사 **{pure_total_chars:,}자** "
                 f"➡️ 현재 속도(`{voice_speed:.2f}x`) 기준 **예상 영상 길이: 약 {est_mm}분 {est_ss:02d}초** "
-                f"({'NotebookLM 2인 대화 모드(남성진행)' if gemini_dialogue else '1인 남성 강사 모드'})"
+                f"({'NotebookLM 2인 남성 대담 모드' if gemini_dialogue else '1인 중저음 남성 강사 모드'})"
             )
 
             updated_slides = []
@@ -4548,7 +5146,7 @@ def main():
                                 slide["subtitle"] = new_sub
 
                             new_script = st.text_area(
-                                "성우 대본 (`진행자:`=남성 곽정혁 / `파트너:`=보조 진행자)",
+                                "성우 대본 (`진행자:`=중저음 남성 곽정혁 / `파트너:`=보조 남성 진행자)",
                                 value=slide.get("script", ""),
                                 height=195,
                                 key=f"s_{idx}"
@@ -4612,7 +5210,7 @@ def main():
             st.session_state["slides_data"] = updated_slides
 
     # ==========================================
-    # 탭 3: 고해상도 이미지 PPTX 및 NotebookLM 성우 MP4 렌더링
+    # 탭 3: 고해상도 이미지 PPTX 및 중저음 남성 성우 MP4 렌더링
     # ==========================================
     with tab3:
         if not st.session_state.get("slides_data"):
@@ -4643,11 +5241,11 @@ def main():
                     )
 
             with col_b2:
-                if st.button("🎥 2단계: 남성 진행 성우 더빙 + Full-HD MP4 영상 렌더링", type="primary", use_container_width=True):
+                if st.button("🎥 2단계: 중저음 남성 성우 더빙 + Full-HD MP4 영상 렌더링", type="primary", use_container_width=True):
                     t_start = time.time()
                     with tempfile.TemporaryDirectory() as temp_dir:
                         total_cnt = len(slides_to_render)
-                        p_bar = st.progress(0, text="병렬 엔진 가동: Full-HD 슬라이드 및 Gemini Native TTS 오디오 동시 합성 중...")
+                        p_bar = st.progress(0, text="병렬 엔진 가동: Full-HD 슬라이드 및 중저음 남성 오디오 동시 합성 중...")
 
                         media_results = [None] * total_cnt
                         local_leader_photos = dict(st.session_state.get("leader_photos", {}))
@@ -4722,6 +5320,19 @@ def main():
                     type="primary",
                     use_container_width=True
                 )
+
+    # ==========================================
+    # 탭 4: 정기 평가 문제(5문항) 자동 출제 (월간 위생교육 vs 소속 팀별 CCP 전용)
+    # ==========================================
+    with tab4:
+        render_quiz_tab_ui(
+            is_haccp_mode=is_haccp_mode,
+            cur_period_label=cur_period_label,
+            cur_month_only=cur_month_only,
+            cur_file_tag=cur_file_tag,
+            cur_topic_ref=cur_topic_ref,
+            today_dt=today_dt
+        )
 
 if __name__ == "__main__":
     if check_password():
